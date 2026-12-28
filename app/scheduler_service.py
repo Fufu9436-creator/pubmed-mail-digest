@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import calendar
 import uuid
 from datetime import datetime
@@ -18,6 +19,7 @@ from app.database import (
     record_sent_pmids,
     update_subscription_fields,
 )
+from app.docx_service import build_summary_docx
 from app.mail_service import (
     build_pubmed_digest_email,
     deliver_email,
@@ -25,6 +27,7 @@ from app.mail_service import (
 )
 from app.models import PubMedArticle, PubMedSearchRequest
 from app.pubmed_service import search_and_fetch_pubmed
+from app.summarizer_service import summarize_articles
 from app.timezone_utils import get_app_tz, now_iso, now_local
 
 DAY_LABELS = {
@@ -151,6 +154,8 @@ def execute_subscription(
 
     base_url = (settings.get("public_base_url") or "").rstrip("/")
     unsubscribe_url = f"{base_url}/unsubscribe/{sub['unsubscribe_token']}" if base_url else None
+    att_filename: Optional[str] = None
+    att_b64: Optional[str] = None
 
     try:
         exclude_pmids = get_sent_pmids(sub_id) if sub.get("dedupe_sent") else set()
@@ -209,12 +214,28 @@ def execute_subscription(
             update_subscription_fields(sub_id, **fields)
             return log
 
+        summaries = None
+        attachments: list[dict[str, Any]] = []
+        if sub.get("attach_docx", True) and articles:
+            summaries = summarize_articles(articles, settings)
+            att_filename, docx_bytes = build_summary_docx(
+                subject=sub["subject"],
+                effective_query=sub["effective_query"],
+                articles=articles,
+                summaries=summaries,
+                custom_note=sub.get("custom_note") or "",
+            )
+            att_b64 = base64.b64encode(docx_bytes).decode("ascii")
+            attachments.append({"filename": att_filename, "content": docx_bytes})
+
         html_preview, text_body = build_pubmed_digest_email(
             subject=sub["subject"],
             effective_query=sub["effective_query"],
             articles=articles,
             custom_note=sub.get("custom_note") or "",
             unsubscribe_url=unsubscribe_url,
+            summaries=summaries,
+            attachment_filename=att_filename,
         )
 
         delivery_mode, status = deliver_email(
@@ -223,6 +244,7 @@ def execute_subscription(
             subject=sub["subject"],
             html_body=html_preview,
             text_body=text_body,
+            attachments=attachments,
         )
 
         if sub.get("dedupe_sent") and articles:
@@ -246,6 +268,8 @@ def execute_subscription(
             "status": status,
             "error_message": error_message,
             "html_preview": html_preview,
+            "attachment_filename": att_filename,
+            "attachment_b64": att_b64,
             "created_at": now_str,
         }
     )
