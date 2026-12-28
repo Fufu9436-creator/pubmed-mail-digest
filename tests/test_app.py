@@ -1,0 +1,408 @@
+from __future__ import annotations
+
+import os
+from datetime import datetime, timedelta
+from unittest.mock import patch
+
+import pytest
+from fastapi.testclient import TestClient
+
+SAMPLE_PUBMED_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<PubmedArticleSet>
+  <PubmedArticle>
+    <MedlineCitation Status="Publisher">
+      <PMID Version="1">40000001</PMID>
+      <Article>
+        <Journal>
+          <JournalIssue>
+            <PubDate><Year>2026</Year><Month>Dec</Month><Day>20</Day></PubDate>
+          </JournalIssue>
+          <Title>Journal of Respiratory Care</Title>
+        </Journal>
+        <ArticleTitle>Large language models for mechanical ventilation weaning &lt;test&gt;.</ArticleTitle>
+        <Abstract>
+          <AbstractText Label="BACKGROUND">Weaning from mechanical ventilation is critical.</AbstractText>
+          <AbstractText Label="RESULTS">The LLM model achieved AUROC 0.94.</AbstractText>
+        </Abstract>
+        <AuthorList>
+          <Author><LastName>Zhang</LastName><ForeName>Wei</ForeName></Author>
+          <Author><LastName>Chen</LastName><ForeName>Lin</ForeName></Author>
+        </AuthorList>
+      </Article>
+    </MedlineCitation>
+    <PubmedData>
+      <ArticleIdList>
+        <ArticleId IdType="pubmed">40000001</ArticleId>
+        <ArticleId IdType="doi">10.1000/jrc.2026.001</ArticleId>
+      </ArticleIdList>
+    </PubmedData>
+  </PubmedArticle>
+  <PubmedArticle>
+    <MedlineCitation Status="MEDLINE">
+      <PMID Version="1">40000002</PMID>
+      <Article>
+        <Journal>
+          <JournalIssue>
+            <PubDate><MedlineDate>2026 Nov-Dec</MedlineDate></PubDate>
+          </JournalIssue>
+          <ISOAbbreviation>Crit Care Med</ISOAbbreviation>
+        </Journal>
+        <ArticleTitle>ARDS biomarker discovery without abstract.</ArticleTitle>
+        <ELocationID EIdType="doi">10.1000/ccm.2026.002</ELocationID>
+        <AuthorList>
+          <Author><CollectiveName>ARDS Consortium</CollectiveName></Author>
+        </AuthorList>
+      </Article>
+    </MedlineCitation>
+  </PubmedArticle>
+</PubmedArticleSet>
+"""
+
+
+@pytest.fixture()
+def client(tmp_path):
+    db_file = tmp_path / "test_pubmed.db"
+    os.environ["APP_DB_PATH"] = str(db_file)
+    os.environ.pop("ADMIN_PASSWORD", None)
+
+    from app.main import app
+
+    with TestClient(app) as c:
+        yield c
+
+    os.environ.pop("APP_DB_PATH", None)
+
+
+def _mock_search_and_fetch(req, ncbi_api_key="", ncbi_email="", exclude_pmids=None):
+    from app.pubmed_service import build_pubmed_query, parse_pubmed_xml
+    from app.models import PubMedSearchResponse
+
+    all_articles = parse_pubmed_xml(SAMPLE_PUBMED_XML)
+    if exclude_pmids:
+        filtered = [a for a in all_articles if a.pmid not in exclude_pmids]
+    else:
+        filtered = all_articles
+    filtered = filtered[: req.max_results]
+    return PubMedSearchResponse(
+        effective_query=build_pubmed_query(req.keywords, req.operator, req.field, req.raw_query),
+        total_count=len(all_articles),
+        returned_count=len(filtered),
+        articles=filtered,
+    )
+
+
+def test_parse_pubmed_xml_and_query_builder():
+    from app.pubmed_service import build_pubmed_query, parse_pubmed_xml
+
+    q1 = build_pubmed_query(["respiratory therapy", "LLM"], operator="AND", field="tiab")
+    assert q1 == '"respiratory therapy"[tiab] AND LLM[tiab]'
+
+    q2 = build_pubmed_query([], raw_query="CRISPR[tiab] AND Clinical Trial[pt]")
+    assert q2 == "CRISPR[tiab] AND Clinical Trial[pt]"
+
+    articles = parse_pubmed_xml(SAMPLE_PUBMED_XML)
+    assert len(articles) == 2
+    assert articles[0].pmid == "40000001"
+    assert articles[0].doi == "10.1000/jrc.2026.001"
+    assert articles[0].doi_url == "https://doi.org/10.1000/jrc.2026.001"
+    assert "BACKGROUND: Weaning" in articles[0].abstract
+    assert articles[1].doi == "10.1000/ccm.2026.002"
+    assert articles[1].authors == ["ARDS Consortium"]
+    assert "未提供摘要" in articles[1].abstract
+
+
+def test_html_digest_escapes_xss():
+    from app.mail_service import build_pubmed_digest_email
+    from app.models import PubMedArticle
+
+    art = PubMedArticle(
+        pmid="999",
+        title='<script>alert("xss")</script>Study',
+        authors=["Alice"],
+        journal="Test J",
+        pub_date="2026",
+        doi="10.1000/test",
+        doi_url="https://doi.org/10.1000/test",
+        pubmed_url="https://pubmed.ncbi.nlm.nih.gov/999/",
+        abstract="Summary <img src=x onerror=alert(1)>",
+    )
+    html_body, _ = build_pubmed_digest_email(
+        subject="Digest <script>",
+        effective_query="test[tiab]",
+        articles=[art],
+        custom_note="<b>note</b>",
+        unsubscribe_url="http://127.0.0.1:8000/unsubscribe/abc",
+    )
+    assert "<script>" not in html_body
+    assert "&lt;script&gt;" in html_body
+    assert "10.1000/test" in html_body
+    assert "unsubscribe/abc" in html_body
+
+
+def test_index_health_and_settings(client):
+    r_index = client.get("/")
+    assert r_index.status_code == 200
+    assert "PubMedPulse" in r_index.text
+
+    r_health = client.get("/api/health")
+    assert r_health.status_code == 200
+    assert r_health.json()["status"] == "ok"
+
+    r_presets = client.get("/api/presets")
+    assert r_presets.status_code == 200
+    assert set(r_presets.json().keys()) == {"qq", "163", "gmail", "outlook", "custom"}
+
+    # Save password and verify it is masked and preserved on blank update
+    r_put = client.put(
+        "/api/settings",
+        json={
+            "use_real_smtp": False,
+            "provider": "qq",
+            "smtp_host": "smtp.qq.com",
+            "smtp_port": 465,
+            "smtp_ssl": True,
+            "smtp_starttls": False,
+            "smtp_username": "bot@qq.com",
+            "smtp_password": "secret-auth-code",
+            "sender_name": "PubMed Bot",
+            "sender_email": "bot@qq.com",
+        },
+    )
+    assert r_put.status_code == 200
+    data = r_put.json()
+    assert "smtp_password" not in data
+    assert data["has_smtp_password"] is True
+
+    r_put2 = client.put(
+        "/api/settings",
+        json={
+            "use_real_smtp": False,
+            "provider": "qq",
+            "smtp_host": "smtp.qq.com",
+            "smtp_port": 465,
+            "smtp_ssl": True,
+            "smtp_starttls": False,
+            "smtp_username": "bot@qq.com",
+            "smtp_password": None,
+            "sender_name": "PubMed Bot Updated",
+            "sender_email": "bot@qq.com",
+        },
+    )
+    assert r_put2.status_code == 200
+    assert r_put2.json()["has_smtp_password"] is True
+
+
+def test_pubmed_search_and_send_test(client):
+    with patch("app.main.search_and_fetch_pubmed", side_effect=_mock_search_and_fetch):
+        r_search = client.post(
+            "/api/pubmed/search",
+            json={"keywords": ["mechanical ventilation", "LLM"], "days_back": 30, "max_results": 5},
+        )
+        assert r_search.status_code == 200
+        res = r_search.json()
+        assert res["returned_count"] == 2
+        assert res["articles"][0]["doi"] == "10.1000/jrc.2026.001"
+
+        r_bad = client.post(
+            "/api/pubmed/send-test",
+            json={"keywords": ["LLM"], "recipients": ["not-an-email"]},
+        )
+        assert r_bad.status_code == 422
+
+        r_send = client.post(
+            "/api/pubmed/send-test",
+            json={
+                "keywords": ["LLM"],
+                "recipients": ["alice@example.com, bob@example.com"],
+                "custom_note": "测试备注",
+            },
+        )
+        assert r_send.status_code == 200
+        log = r_send.json()
+        assert log["status"] == "simulated"
+        assert log["article_count"] == 2
+        assert log["recipients"] == ["alice@example.com", "bob@example.com"]
+        assert "10.1000/jrc.2026.001" in log["html_preview"]
+
+
+def test_subscriptions_lifecycle_and_dedupe(client):
+    future_dt = (datetime.now().astimezone() + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M")
+
+    # Daily
+    r_daily = client.post(
+        "/api/subscriptions",
+        json={
+            "keywords": ["ARDS"],
+            "recipients": ["user1@example.com"],
+            "schedule_type": "daily",
+            "time_of_day": "08:30",
+        },
+    )
+    assert r_daily.status_code == 200
+    assert r_daily.json()["schedule_display"] == "每天 08:30"
+    assert r_daily.json()["next_run_at"] is not None
+
+    # Weekly
+    r_weekly = client.post(
+        "/api/subscriptions",
+        json={
+            "keywords": ["CRISPR"],
+            "recipients": ["user2@example.com"],
+            "schedule_type": "weekly",
+            "days_of_week": ["mon", "fri"],
+            "time_of_day": "09:00",
+        },
+    )
+    assert r_weekly.status_code == 200
+    assert r_weekly.json()["schedule_display"] == "每周 一、五 09:00"
+
+    # Monthly (day 15 and last)
+    r_monthly = client.post(
+        "/api/subscriptions",
+        json={
+            "keywords": ["LLM"],
+            "recipients": ["user1@example.com"],
+            "schedule_type": "monthly",
+            "day_of_month": "last",
+            "time_of_day": "10:00",
+        },
+    )
+    assert r_monthly.status_code == 200
+    assert r_monthly.json()["schedule_display"] == "每月 月末最后一天 10:00"
+
+    # Once
+    r_once = client.post(
+        "/api/subscriptions",
+        json={
+            "keywords": ["Sepsis"],
+            "recipients": ["user1@example.com"],
+            "schedule_type": "once",
+            "run_at": future_dt,
+        },
+    )
+    assert r_once.status_code == 200
+
+    # Validation failures
+    past_dt = (datetime.now().astimezone() - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
+    assert (
+        client.post(
+            "/api/subscriptions",
+            json={
+                "keywords": ["Sepsis"],
+                "recipients": ["user1@example.com"],
+                "schedule_type": "once",
+                "run_at": past_dt,
+            },
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/subscriptions",
+            json={
+                "keywords": ["Sepsis"],
+                "recipients": ["user1@example.com"],
+                "schedule_type": "monthly",
+                "day_of_month": "31",
+                "time_of_day": "08:00",
+            },
+        ).status_code
+        == 422
+    )
+
+    # Filter by email
+    r_mine = client.get("/api/subscriptions", params={"email": "user2@example.com", "scope": "mine"})
+    assert r_mine.status_code == 200
+    assert len(r_mine.json()) == 1
+
+    sub_id = r_daily.json()["id"]
+
+    # Deduplication test
+    with patch("app.scheduler_service.search_and_fetch_pubmed", side_effect=_mock_search_and_fetch):
+        r_run1 = client.post(f"/api/subscriptions/{sub_id}/run-now")
+        assert r_run1.status_code == 200
+        assert r_run1.json()["status"] == "simulated"
+        assert r_run1.json()["article_count"] == 2
+
+        # Second run should skip because all PMIDs were already sent
+        r_run2 = client.post(f"/api/subscriptions/{sub_id}/run-now")
+        assert r_run2.status_code == 200
+        assert r_run2.json()["status"] == "skipped"
+        assert r_run2.json()["article_count"] == 0
+
+        # Reset dedupe and run again
+        r_reset = client.post(f"/api/subscriptions/{sub_id}/reset-dedupe")
+        assert r_reset.status_code == 200
+        assert r_reset.json()["sent_pmid_count"] == 0
+
+        r_run3 = client.post(f"/api/subscriptions/{sub_id}/run-now")
+        assert r_run3.status_code == 200
+        assert r_run3.json()["article_count"] == 2
+
+    # Pause, resume, unsubscribe token, delete
+    assert client.post(f"/api/subscriptions/{sub_id}/pause").json()["status"] == "paused"
+    assert client.post(f"/api/subscriptions/{sub_id}/resume").json()["status"] == "active"
+
+    from app.database import get_subscription
+
+    token = get_subscription(sub_id)["unsubscribe_token"]
+    r_unsub = client.get(f"/unsubscribe/{token}")
+    assert r_unsub.status_code == 200
+    assert "已暂停该文献推送订阅" in r_unsub.text
+    assert get_subscription(sub_id)["status"] == "paused"
+
+    assert client.delete(f"/api/subscriptions/{sub_id}").status_code == 200
+
+
+def test_health_timezone_and_idempotent_cron_tick(client):
+    from zoneinfo import ZoneInfo
+
+    r_health = client.get("/api/health")
+    assert r_health.status_code == 200
+    h = r_health.json()
+    assert h["timezone"] == "Asia/Shanghai"
+    assert h["db_backend"] == "sqlite"
+
+    # CRON_SECRET protection
+    os.environ["CRON_SECRET"] = "my-cron-secret"
+    try:
+        assert client.post("/api/cron/tick").status_code == 403
+        assert (
+            client.post("/api/cron/tick", headers={"X-Cron-Secret": "wrong"}).status_code == 403
+        )
+        r_ok = client.post("/api/cron/tick", headers={"X-Cron-Secret": "my-cron-secret"})
+        assert r_ok.status_code == 200
+        assert r_ok.json()["executed"] == 0
+    finally:
+        os.environ.pop("CRON_SECRET", None)
+
+    # Create a daily subscription at 08:30 and verify idempotent catch-up via run_due_subscriptions
+    r_sub = client.post(
+        "/api/subscriptions",
+        json={
+            "keywords": ["ARDS"],
+            "recipients": ["cron@example.com"],
+            "schedule_type": "daily",
+            "time_of_day": "08:30",
+        },
+    )
+    assert r_sub.status_code == 200
+
+    from app.scheduler_service import run_due_subscriptions
+
+    tz = ZoneInfo("Asia/Shanghai")
+    before_due = datetime(2026, 12, 29, 8, 15, tzinfo=tz)
+    after_due = datetime(2026, 12, 29, 8, 45, tzinfo=tz)
+
+    with patch("app.scheduler_service.search_and_fetch_pubmed", side_effect=_mock_search_and_fetch):
+        res0 = run_due_subscriptions(now=before_due)
+        assert res0["executed"] == 0
+
+        res1 = run_due_subscriptions(now=after_due)
+        assert res1["executed"] == 1
+        assert res1["results"][0]["status"] == "simulated"
+
+        # Calling again in the same day/slot must NOT duplicate send
+        res2 = run_due_subscriptions(now=after_due)
+        assert res2["executed"] == 0
+

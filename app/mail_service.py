@@ -1,0 +1,294 @@
+from __future__ import annotations
+
+import html
+import smtplib
+from datetime import datetime
+from email.message import EmailMessage
+from email.utils import formataddr
+from typing import Any, Optional
+
+from app.models import PubMedArticle
+from app.timezone_utils import now_local
+
+PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
+    "qq": {
+        "label": "QQ 邮箱",
+        "smtp_host": "smtp.qq.com",
+        "smtp_port": 465,
+        "smtp_ssl": True,
+        "smtp_starttls": False,
+        "tip": "请在 QQ 邮箱「设置 → 账号 → POP3/IMAP/SMTP 服务」开启 SMTP，并使用 16 位授权码（非 QQ 密码）。",
+    },
+    "163": {
+        "label": "163 网易邮箱",
+        "smtp_host": "smtp.163.com",
+        "smtp_port": 465,
+        "smtp_ssl": True,
+        "smtp_starttls": False,
+        "tip": "请在 163 邮箱「设置 → POP3/SMTP/IMAP」开启 SMTP 服务，并填写客户端授权密码。",
+    },
+    "gmail": {
+        "label": "Gmail",
+        "smtp_host": "smtp.gmail.com",
+        "smtp_port": 465,
+        "smtp_ssl": True,
+        "smtp_starttls": False,
+        "tip": "请在 Google 账号开启两步验证后，前往「安全性 → 应用专用密码」生成 16 位专用密码。",
+    },
+    "outlook": {
+        "label": "Outlook / Office365",
+        "smtp_host": "smtp.office365.com",
+        "smtp_port": 587,
+        "smtp_ssl": False,
+        "smtp_starttls": True,
+        "tip": "Outlook SMTP 默认使用 587 端口 + STARTTLS；如开启了双重验证请使用应用密码。",
+    },
+    "custom": {
+        "label": "自定义 SMTP",
+        "smtp_host": "",
+        "smtp_port": 465,
+        "smtp_ssl": True,
+        "smtp_starttls": False,
+        "tip": "可填写企业邮箱、高校邮箱或 Resend/SendGrid/自建邮局的 SMTP 服务器信息。",
+    },
+}
+
+
+def _friendly_smtp_error(exc: Exception) -> str:
+    msg = str(exc)
+    lower = msg.lower()
+    if "auth" in lower or "login" in lower or "535" in lower or "password" in lower:
+        return f"SMTP 认证失败（请确认使用授权码/应用专用密码，而非邮箱登录密码）: {msg}"
+    if "timed out" in lower or "timeout" in lower:
+        return f"连接 SMTP 服务器超时，请检查主机地址、端口或防火墙设置: {msg}"
+    return msg
+
+
+def _open_smtp_client(cfg: dict[str, Any]) -> smtplib.SMTP:
+    host = (cfg.get("smtp_host") or "").strip()
+    port = int(cfg.get("smtp_port") or 465)
+    use_ssl = bool(cfg.get("smtp_ssl", True))
+    use_starttls = bool(cfg.get("smtp_starttls", False))
+    username = (cfg.get("smtp_username") or "").strip()
+    password = cfg.get("smtp_password") or ""
+
+    if not host or not username or not password:
+        raise ValueError("SMTP 配置不完整，请先填写服务器、发件账号和授权码")
+
+    if use_ssl:
+        client: smtplib.SMTP = smtplib.SMTP_SSL(host, port, timeout=20)
+    else:
+        client = smtplib.SMTP(host, port, timeout=20)
+        client.ehlo()
+        if use_starttls:
+            client.starttls()
+            client.ehlo()
+
+    client.login(username, password)
+    return client
+
+
+def test_smtp_connection(cfg: dict[str, Any]) -> tuple[bool, str]:
+    try:
+        client = _open_smtp_client(cfg)
+        try:
+            client.noop()
+        finally:
+            try:
+                client.quit()
+            except Exception:
+                pass
+        return True, "SMTP 服务器连接与授权验证成功！"
+    except Exception as exc:
+        return False, _friendly_smtp_error(exc)
+
+
+def _format_authors(authors: list[str]) -> str:
+    if not authors:
+        return "未知作者"
+    if len(authors) <= 6:
+        return ", ".join(authors)
+    return ", ".join(authors[:6]) + ", et al."
+
+
+def build_pubmed_digest_email(
+    subject: str,
+    effective_query: str,
+    articles: list[PubMedArticle],
+    custom_note: str = "",
+    unsubscribe_url: Optional[str] = None,
+) -> tuple[str, str]:
+    """Render an XSS-safe, scholarly HTML digest with DOI & Abstract for each PubMed article."""
+    now_str = now_local().strftime("%Y-%m-%d %H:%M:%S")
+
+    text_lines = [
+        subject,
+        f"PubMed 检索式: {effective_query}",
+        f"本期收录文献: {len(articles)} 篇",
+        f"生成时间: {now_str}",
+        "",
+    ]
+    if custom_note.strip():
+        text_lines.extend([f"备注: {custom_note.strip()}", ""])
+
+    cards_html: list[str] = []
+    if not articles:
+        cards_html.append(
+            '<div style="padding:22px;border:1px dashed #cbd5e1;border-radius:10px;'
+            'background:#f8fafc;color:#64748b;text-align:center;font-size:14px;">'
+            "本次检索在 PubMed 暂未发现新增匹配文献。"
+            "</div>"
+        )
+        text_lines.append("本次检索在 PubMed 暂未发现新增匹配文献。")
+    else:
+        for idx, art in enumerate(articles, start=1):
+            title_esc = html.escape(art.title)
+            authors_esc = html.escape(_format_authors(art.authors))
+            journal_esc = html.escape(art.journal)
+            date_esc = html.escape(art.pub_date)
+            pmid_esc = html.escape(art.pmid)
+            pubmed_url_esc = html.escape(art.pubmed_url, quote=True)
+
+            if art.doi and art.doi_url:
+                doi_esc = html.escape(art.doi)
+                doi_url_esc = html.escape(art.doi_url, quote=True)
+                doi_badge = (
+                    f'<a href="{doi_url_esc}" target="_blank" rel="noopener" '
+                    'style="display:inline-block;padding:3px 9px;background:#ecfeff;color:#0e7490;'
+                    'border:1px solid #a5f3fc;border-radius:6px;font-size:12px;font-weight:600;'
+                    f'text-decoration:none;">DOI: {doi_esc}</a>'
+                )
+                doi_text = f"DOI: {art.doi} ({art.doi_url})"
+            else:
+                doi_badge = (
+                    '<span style="display:inline-block;padding:3px 9px;background:#f1f5f9;color:#64748b;'
+                    'border-radius:6px;font-size:12px;">暂无 DOI</span>'
+                )
+                doi_text = "DOI: 暂无"
+
+            pmid_badge = (
+                f'<a href="{pubmed_url_esc}" target="_blank" rel="noopener" '
+                'style="display:inline-block;padding:3px 9px;background:#eff6ff;color:#1d4ed8;'
+                'border:1px solid #bfdbfe;border-radius:6px;font-size:12px;font-weight:600;'
+                f'text-decoration:none;margin-left:6px;">PMID: {pmid_esc}</a>'
+            )
+
+            abs_paragraphs = []
+            for para in art.abstract.split("\n\n"):
+                p_esc = html.escape(para.strip())
+                if ":" in p_esc[:32]:
+                    head, rest = p_esc.split(":", 1)
+                    if head.isupper() and len(head) <= 28:
+                        p_esc = f'<strong style="color:#0f172a;">{head}:</strong>{rest}'
+                abs_paragraphs.append(f'<p style="margin:0 0 8px 0;">{p_esc}</p>')
+            abs_html = "".join(abs_paragraphs)
+
+            cards_html.append(
+                f"""
+                <div style="margin-bottom:16px;padding:18px 20px;border:1px solid #e2e8f0;border-radius:12px;background:#ffffff;">
+                  <div style="font-size:16px;font-weight:700;line-height:1.45;margin-bottom:8px;">
+                    <a href="{pubmed_url_esc}" target="_blank" rel="noopener" style="color:#0f172a;text-decoration:none;">
+                      {idx}. {title_esc}
+                    </a>
+                  </div>
+                  <div style="font-size:13px;color:#475569;margin-bottom:10px;line-height:1.5;">
+                    <span>{authors_esc}</span><br>
+                    <span style="color:#64748b;"><em>{journal_esc}</em> &nbsp;·&nbsp; {date_esc}</span>
+                  </div>
+                  <div style="margin-bottom:12px;">
+                    {doi_badge}
+                    {pmid_badge}
+                  </div>
+                  <div style="font-size:13.5px;line-height:1.7;color:#334155;background:#f8fafc;padding:12px 14px;border-radius:8px;border-left:3px solid #cbd5e1;">
+                    <div style="font-size:11px;font-weight:700;color:#64748b;letter-spacing:0.6px;margin-bottom:6px;text-transform:uppercase;">Abstract / 摘要</div>
+                    {abs_html}
+                  </div>
+                </div>
+                """
+            )
+
+            text_lines.extend(
+                [
+                    f"[{idx}] {art.title}",
+                    f"Authors: {_format_authors(art.authors)}",
+                    f"Journal: {art.journal} | Date: {art.pub_date}",
+                    f"{doi_text} | PubMed: {art.pubmed_url}",
+                    f"Abstract:\n{art.abstract}",
+                    "=" * 60,
+                ]
+            )
+
+    note_block = ""
+    if custom_note.strip():
+        note_esc = html.escape(custom_note.strip()).replace("\n", "<br>")
+        note_block = (
+            '<div style="margin:14px 0 18px;padding:12px 16px;background:#eef2ff;'
+            'border-left:4px solid #4f46e5;border-radius:6px;color:#1e293b;font-size:14px;line-height:1.6;">'
+            f'<strong>订阅备注：</strong>{note_esc}</div>'
+        )
+
+    unsub_block = ""
+    if unsubscribe_url:
+        unsub_esc = html.escape(unsubscribe_url, quote=True)
+        unsub_block = (
+            f' &nbsp;·&nbsp; <a href="{unsub_esc}" style="color:#64748b;text-decoration:underline;">'
+            "取消此定时订阅</a>"
+        )
+        text_lines.extend(["", f"如需退订请访问: {unsubscribe_url}"])
+
+    html_body = f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>{html.escape(subject)}</title></head>
+<body style="margin:0;padding:24px;background:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+  <div style="max-width:720px;margin:0 auto;background:#ffffff;border-radius:14px;overflow:hidden;border:1px solid #e2e8f0;">
+    <div style="background:linear-gradient(135deg,#1d4ed8,#4f46e5);padding:24px 26px;color:#ffffff;">
+      <div style="font-size:12px;opacity:0.88;letter-spacing:0.6px;">PubMedPulse · 文献关键词定时速递</div>
+      <h1 style="margin:6px 0 0;font-size:20px;font-weight:700;line-height:1.35;">{html.escape(subject)}</h1>
+    </div>
+    <div style="padding:20px 26px;">
+      <div style="padding:10px 14px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;font-size:13px;color:#475569;margin-bottom:16px;line-height:1.6;">
+        <div><strong>检索式：</strong><code style="background:#e2e8f0;padding:2px 6px;border-radius:4px;color:#0f172a;">{html.escape(effective_query)}</code></div>
+        <div><strong>本期篇数：</strong><strong style="color:#2563eb;">{len(articles)}</strong> 篇 &nbsp;·&nbsp; <strong>生成时间：</strong>{html.escape(now_str)}</div>
+      </div>
+      {note_block}
+      {''.join(cards_html)}
+    </div>
+    <div style="padding:16px 26px;background:#f8fafc;border-top:1px solid #e2e8f0;font-size:12px;color:#94a3b8;text-align:center;line-height:1.6;">
+      文献元数据与摘要检索自 NCBI PubMed E-utilities ·
+      <a href="https://pubmed.ncbi.nlm.nih.gov/disclaimer/" target="_blank" rel="noopener" style="color:#64748b;">PubMed Disclaimer</a>
+      {unsub_block}
+    </div>
+  </div>
+</body>
+</html>"""
+
+    return html_body, "\n".join(text_lines)
+
+
+def send_email_smtp(
+    cfg: dict[str, Any],
+    recipients: list[str],
+    subject: str,
+    html_body: str,
+    text_body: str,
+) -> None:
+    sender_email = (cfg.get("sender_email") or cfg.get("smtp_username") or "").strip()
+    sender_name = (cfg.get("sender_name") or "PubMed 文献速递").strip()
+    if not sender_email:
+        raise ValueError("发件人邮箱不能为空，请先在「发信邮箱设置」中配置")
+
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = formataddr((sender_name, sender_email))
+    msg["To"] = ", ".join(recipients)
+    msg.set_content(text_body, subtype="plain", charset="utf-8")
+    msg.add_alternative(html_body, subtype="html", charset="utf-8")
+
+    client = _open_smtp_client(cfg)
+    try:
+        client.send_message(msg)
+    finally:
+        try:
+            client.quit()
+        except Exception:
+            pass

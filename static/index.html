@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PubMedPulse · 文献关键词定时推送台</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand">
+          <div class="brand-logo" aria-hidden="true">🧬</div>
+          <div>
+            <div class="brand-title">PubMedPulse</div>
+            <div class="brand-subtitle">PubMed 文献关键词自动检索 · DOI &amp; 摘要定时推送</div>
+          </div>
+        </div>
+
+        <nav class="nav-tabs" role="tablist">
+          <button class="nav-tab active" data-tab="search" role="tab">
+            <span>检索文献 &amp; 创建订阅</span>
+          </button>
+          <button class="nav-tab" data-tab="subscriptions" role="tab">
+            <span>订阅管理</span>
+            <span class="tab-badge" id="badge-subs">0</span>
+          </button>
+          <button class="nav-tab" data-tab="logs" role="tab">
+            <span>推送记录</span>
+            <span class="tab-badge" id="badge-logs">0</span>
+          </button>
+        </nav>
+
+        <div class="topbar-actions">
+          <button class="mode-pill" id="btn-open-settings" title="点击配置发信邮箱或 PubMed API">
+            <span class="mode-dot" id="mode-dot"></span>
+            <span id="mode-label">加载中...</span>
+          </button>
+          <button class="btn btn-outline btn-sm" id="btn-settings-icon">发信邮箱设置</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <main class="main-content">
+      <!-- TAB 1: Search & Subscribe -->
+      <section class="tab-panel active" id="tab-search">
+        <div class="workspace-grid">
+          <!-- Left Column: PubMed Query & Results -->
+          <div class="left-col">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">1. 设定检索关键词（实时检索 PubMed）</h2>
+                  <p class="card-desc">支持多关键词组合或直接输入高级 PubMed 检索式，系统将提取每篇文献的 DOI 与摘要</p>
+                </div>
+                <div class="segmented-sm" id="query-mode-switch">
+                  <button type="button" class="seg-btn active" data-qmode="keywords">关键词组合</button>
+                  <button type="button" class="seg-btn" data-qmode="raw">高级检索式</button>
+                </div>
+              </div>
+
+              <!-- Keyword Mode -->
+              <div id="keyword-mode-box">
+                <div class="chip-input-box" id="keyword-chip-box">
+                  <div class="chips-wrap" id="keyword-chips"></div>
+                  <input
+                    type="text"
+                    id="keyword-input"
+                    class="chip-text-input"
+                    placeholder="输入关键词按回车添加，例如：respiratory therapy、large language model..."
+                  />
+                </div>
+                <div class="quick-examples">
+                  <span class="hint-label">热门示例：</span>
+                  <button type="button" class="example-chip" data-kws="large language model,clinical">LLM + Clinical</button>
+                  <button type="button" class="example-chip" data-kws="respiratory therapy,mechanical ventilation">呼吸治疗 · 机械通气</button>
+                  <button type="button" class="example-chip" data-kws="CRISPR,gene therapy">CRISPR 基因治疗</button>
+                  <button type="button" class="example-chip" data-kws="ARDS,biomarker">ARDS 生物标志物</button>
+                  <button type="button" class="example-chip" data-kws="machine learning,radiology">机器学习 · 影像学</button>
+                </div>
+
+                <div class="query-options-grid">
+                  <div class="field-group">
+                    <label>多词组合逻辑</label>
+                    <select id="opt-operator">
+                      <option value="AND">AND（同时包含）</option>
+                      <option value="OR">OR（包含任一）</option>
+                    </select>
+                  </div>
+                  <div class="field-group">
+                    <label>检索字段</label>
+                    <select id="opt-field">
+                      <option value="tiab">标题与摘要 [tiab]</option>
+                      <option value="all">全部字段</option>
+                    </select>
+                  </div>
+                  <div class="field-group">
+                    <label>时间范围</label>
+                    <select id="opt-days">
+                      <option value="7">最近 7 天</option>
+                      <option value="30" selected>最近 30 天</option>
+                      <option value="90">最近 90 天</option>
+                      <option value="365">最近 1 年</option>
+                      <option value="0">不限时间</option>
+                    </select>
+                  </div>
+                  <div class="field-group">
+                    <label>每次篇数</label>
+                    <select id="opt-max">
+                      <option value="5">5 篇</option>
+                      <option value="10" selected>10 篇</option>
+                      <option value="20">20 篇</option>
+                      <option value="30">30 篇</option>
+                    </select>
+                  </div>
+                  <div class="field-group">
+                    <label>排序方式</label>
+                    <select id="opt-sort">
+                      <option value="pub_date">最新发表优先</option>
+                      <option value="relevance">相关性优先</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Raw PubMed Query Mode -->
+              <div id="raw-mode-box" class="hidden">
+                <div class="field-group">
+                  <label>PubMed 高级检索式（支持 MeSH、布尔运算、标签如 [tiab] / [pt]）</label>
+                  <textarea id="raw-query-input" rows="3" placeholder='例如: ("large language model"[tiab] OR "ChatGPT"[tiab]) AND "Clinical Trial"[pt]'></textarea>
+                </div>
+                <div class="query-options-grid three-col">
+                  <div class="field-group">
+                    <label>时间范围</label>
+                    <select id="raw-opt-days">
+                      <option value="7">最近 7 天</option>
+                      <option value="30" selected>最近 30 天</option>
+                      <option value="90">最近 90 天</option>
+                      <option value="365">最近 1 年</option>
+                      <option value="0">不限时间</option>
+                    </select>
+                  </div>
+                  <div class="field-group">
+                    <label>每次篇数</label>
+                    <select id="raw-opt-max">
+                      <option value="5">5 篇</option>
+                      <option value="10" selected>10 篇</option>
+                      <option value="20">20 篇</option>
+                      <option value="30">30 篇</option>
+                    </select>
+                  </div>
+                  <div class="field-group">
+                    <label>排序方式</label>
+                    <select id="raw-opt-sort">
+                      <option value="pub_date">最新发表优先</option>
+                      <option value="relevance">相关性优先</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              <div class="query-preview-bar">
+                <div class="query-preview-text">
+                  <span class="qp-label">PubMed 检索式：</span>
+                  <code id="effective-query-preview">（请输入关键词）</code>
+                </div>
+                <button type="button" class="btn btn-primary" id="btn-search-pubmed">
+                  检索 PubMed 预览
+                </button>
+              </div>
+            </div>
+
+            <!-- Results List -->
+            <div class="card results-card">
+              <div class="results-header">
+                <div>
+                  <h3 class="card-title">文献预览结果（含 DOI 与摘要）</h3>
+                  <p class="card-desc" id="results-summary">点击上方「检索 PubMed 预览」查看实时文献结果</p>
+                </div>
+              </div>
+              <div id="articles-container" class="articles-list">
+                <div class="empty-state">
+                  <div class="empty-icon">📚</div>
+                  <div class="empty-title">输入关键词即可实时检索 PubMed</div>
+                  <div class="empty-sub">支持点击上方「热门示例」一键填充关键词并预览文献 DOI 与摘要</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right Column: Sticky Schedule & Email Form -->
+          <aside class="right-col">
+            <div class="card sticky-card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">2. 定时发送设置</h2>
+                  <p class="card-desc">到点自动检索最新文献并整理为邮件发送</p>
+                </div>
+              </div>
+
+              <form id="subscribe-form" class="sub-form">
+                <div class="field-group">
+                  <label for="sub-recipients">收件人邮箱 <span class="req">*</span></label>
+                  <input
+                    type="text"
+                    id="sub-recipients"
+                    placeholder="输入邮箱（多个用逗号分隔），如 alice@qq.com"
+                    required
+                  />
+                  <div class="field-hint">支持任意邮箱（QQ / 163 / Gmail / 高校及企业邮箱）</div>
+                </div>
+
+                <div class="field-group">
+                  <label for="sub-subject">邮件主题</label>
+                  <input
+                    type="text"
+                    id="sub-subject"
+                    placeholder="留空将自动生成，如【PubMed 文献速递】..."
+                  />
+                </div>
+
+                <div class="field-group">
+                  <label>推送频率 <span class="req">*</span></label>
+                  <div class="freq-tabs" id="freq-tabs">
+                    <button type="button" class="freq-tab active" data-freq="daily">每天</button>
+                    <button type="button" class="freq-tab" data-freq="weekly">每周</button>
+                    <button type="button" class="freq-tab" data-freq="monthly">每月</button>
+                    <button type="button" class="freq-tab" data-freq="once">单次</button>
+                  </div>
+                </div>
+
+                <!-- Daily / Weekly / Monthly Time -->
+                <div id="sched-recurring-box" class="sched-subbox">
+                  <div id="sched-weekly-days" class="hidden">
+                    <label class="sub-label">选择每周发送日</label>
+                    <div class="weekday-pills" id="weekday-pills">
+                      <button type="button" class="day-pill active" data-day="mon">一</button>
+                      <button type="button" class="day-pill" data-day="tue">二</button>
+                      <button type="button" class="day-pill" data-day="wed">三</button>
+                      <button type="button" class="day-pill" data-day="thu">四</button>
+                      <button type="button" class="day-pill" data-day="fri">五</button>
+                      <button type="button" class="day-pill" data-day="sat">六</button>
+                      <button type="button" class="day-pill" data-day="sun">日</button>
+                    </div>
+                  </div>
+
+                  <div id="sched-monthly-day" class="hidden">
+                    <label class="sub-label" for="opt-month-day">选择每月发送日</label>
+                    <select id="opt-month-day">
+                      <option value="1" selected>每月 1 日</option>
+                      <option value="5">每月 5 日</option>
+                      <option value="10">每月 10 日</option>
+                      <option value="15">每月 15 日</option>
+                      <option value="20">每月 20 日</option>
+                      <option value="25">每月 25 日</option>
+                      <option value="last">每月最后一天（月末）</option>
+                    </select>
+                  </div>
+
+                  <div class="field-group" style="margin-top:8px;">
+                    <label for="opt-time-of-day">发送时间 <span id="tz-badge" class="hint-label"></span></label>
+                    <input type="time" id="opt-time-of-day" value="08:30" />
+                  </div>
+                </div>
+
+                <!-- Once Datetime -->
+                <div id="sched-once-box" class="sched-subbox hidden">
+                  <div class="field-group">
+                    <label for="opt-run-at">指定发送日期与时间</label>
+                    <input type="datetime-local" id="opt-run-at" />
+                    <div class="quick-time-row">
+                      <button type="button" class="mini-btn" id="btn-plus-2min">+2 分钟快速测试</button>
+                      <button type="button" class="mini-btn" id="btn-tomorrow-9">明天 09:00</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="checkbox-stack">
+                  <label class="check-item">
+                    <input type="checkbox" id="opt-dedupe" checked />
+                    <span>自动去重（不重复推送该订阅已发过的 PMID）</span>
+                  </label>
+                  <label class="check-item">
+                    <input type="checkbox" id="opt-skip-empty" checked />
+                    <span>当周期内无新增匹配文献时，跳过本次发送</span>
+                  </label>
+                </div>
+
+                <div class="field-group">
+                  <label for="sub-note">邮件附言 / 备注（可选）</label>
+                  <textarea id="sub-note" rows="2" placeholder="例如：本周重点关注临床试验与系统综述..."></textarea>
+                </div>
+
+                <div class="channel-notice" id="channel-notice">
+                  当前为模拟发信模式，邮件将生成并保存至「推送记录」供在线预览。
+                </div>
+
+                <div class="form-actions">
+                  <button type="submit" class="btn btn-primary btn-block" id="btn-create-sub">
+                    创建定时订阅
+                  </button>
+                  <button type="button" class="btn btn-outline btn-block" id="btn-send-test">
+                    立即试发一封（预览效果）
+                  </button>
+                </div>
+              </form>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- TAB 2: Subscriptions -->
+      <section class="tab-panel" id="tab-subscriptions">
+        <div class="card">
+          <div class="toolbar-row">
+            <div>
+              <h2 class="card-title">定时订阅管理</h2>
+              <p class="card-desc">输入您的收件邮箱筛选自己的订阅，或查看全部定时任务</p>
+            </div>
+            <div class="filter-bar">
+              <input type="text" id="sub-filter-email" placeholder="按收件人邮箱筛选..." />
+              <button type="button" class="btn btn-primary btn-sm" id="btn-filter-subs">查询</button>
+              <button type="button" class="btn btn-outline btn-sm" id="btn-show-all-subs">显示全部</button>
+            </div>
+          </div>
+          <div id="subscriptions-list" class="subs-grid"></div>
+        </div>
+      </section>
+
+      <!-- TAB 3: Send Logs -->
+      <section class="tab-panel" id="tab-logs">
+        <div class="card">
+          <div class="toolbar-row">
+            <div>
+              <h2 class="card-title">推送记录与邮件预览</h2>
+              <p class="card-desc">查看每次定时推送或试发的投递状态，点击「预览邮件」查看完整 DOI 与摘要排版</p>
+            </div>
+            <div class="filter-bar">
+              <input type="text" id="log-filter-email" placeholder="按收件邮箱筛选..." />
+              <button type="button" class="btn btn-outline btn-sm" id="btn-refresh-logs">刷新</button>
+              <button type="button" class="btn btn-danger-outline btn-sm" id="btn-clear-logs">清空记录</button>
+            </div>
+          </div>
+          <div id="logs-list" class="logs-list"></div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Footer -->
+    <footer class="footer">
+      <span>文献检索数据由 NCBI PubMed E-utilities 提供 · 请遵守</span>
+      <a href="https://pubmed.ncbi.nlm.nih.gov/disclaimer/" target="_blank" rel="noopener">PubMed Disclaimer</a>
+      <span>与各出版商版权许可</span>
+    </footer>
+  </div>
+
+  <!-- Settings Modal -->
+  <div class="modal-backdrop hidden" id="settings-modal">
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <div>
+          <h3>发信邮箱（SMTP）与 PubMed API 设置</h3>
+          <p class="modal-sub">配置一次即可为所有订阅用户自动发送真实邮件；未配置时使用「模拟发信」方便预览</p>
+        </div>
+        <button type="button" class="icon-close" data-close="settings-modal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div id="admin-pass-box" class="admin-box hidden">
+          <label for="set-admin-pass">管理员密码（服务器已开启管理保护）</label>
+          <input type="password" id="set-admin-pass" placeholder="请输入 ADMIN_PASSWORD" />
+        </div>
+
+        <div class="mode-switch-cards">
+          <label class="mode-card">
+            <input type="radio" name="smtp-mode" value="mock" id="radio-mode-mock" checked />
+            <div>
+              <div class="mc-title">模拟发信模式（零配置体验）</div>
+              <div class="mc-desc">正常检索真实 PubMed 文献并生成排版邮件，保存至「推送记录」预览</div>
+            </div>
+          </label>
+          <label class="mode-card">
+            <input type="radio" name="smtp-mode" value="real" id="radio-mode-real" />
+            <div>
+              <div class="mc-title">真实 SMTP 发信模式</div>
+              <div class="mc-desc">使用下方发件箱授权码，到点自动向所有订阅者的邮箱发送真实邮件</div>
+            </div>
+          </label>
+        </div>
+
+        <div class="preset-row">
+          <span class="hint-label">邮箱服务商预设：</span>
+          <button type="button" class="preset-btn active" data-provider="qq">QQ 邮箱</button>
+          <button type="button" class="preset-btn" data-provider="163">163 邮箱</button>
+          <button type="button" class="preset-btn" data-provider="gmail">Gmail</button>
+          <button type="button" class="preset-btn" data-provider="outlook">Outlook</button>
+          <button type="button" class="preset-btn" data-provider="custom">自定义</button>
+        </div>
+        <div class="preset-tip" id="preset-tip"></div>
+
+        <div class="form-grid-2">
+          <div class="field-group">
+            <label>SMTP 服务器</label>
+            <input type="text" id="set-smtp-host" placeholder="smtp.qq.com" />
+          </div>
+          <div class="field-group">
+            <label>SMTP 端口</label>
+            <input type="number" id="set-smtp-port" value="465" />
+          </div>
+          <div class="field-group">
+            <label>发件账号（邮箱地址）</label>
+            <input type="text" id="set-smtp-user" placeholder="yourname@qq.com" />
+          </div>
+          <div class="field-group">
+            <label>授权码 / 应用专用密码 <span id="smtp-pwd-status" class="pwd-badge"></span></label>
+            <input type="password" id="set-smtp-pass" placeholder="留空表示保持已保存的密码不变" />
+          </div>
+          <div class="field-group">
+            <label>发件人显示名称</label>
+            <input type="text" id="set-sender-name" placeholder="PubMed 文献速递" />
+          </div>
+          <div class="field-group">
+            <label>发件人邮箱（通常同发件账号）</label>
+            <input type="text" id="set-sender-email" placeholder="yourname@qq.com" />
+          </div>
+        </div>
+
+        <div class="checkbox-row-inline">
+          <label class="check-item"><input type="checkbox" id="set-smtp-ssl" checked /> <span>使用 SSL（465 端口）</span></label>
+          <label class="check-item"><input type="checkbox" id="set-smtp-starttls" /> <span>使用 STARTTLS（587 端口）</span></label>
+        </div>
+
+        <hr class="divider" />
+        <div class="form-grid-2">
+          <div class="field-group">
+            <label>NCBI API Key（可选，提升检索并发速率） <span id="ncbi-key-status" class="pwd-badge"></span></label>
+            <input type="password" id="set-ncbi-key" placeholder="留空保持不变，可不填" />
+          </div>
+          <div class="field-group">
+            <label>NCBI 联系邮箱（可选，遵循 NCBI API 规范）</label>
+            <input type="text" id="set-ncbi-email" placeholder="admin@example.com" />
+          </div>
+        </div>
+        <div class="field-group">
+          <label>网页公开地址（用于生成邮件底部的「一键退订」链接）</label>
+          <input type="text" id="set-base-url" placeholder="http://127.0.0.1:8000" />
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline" id="btn-test-smtp">测试 SMTP 连接</button>
+        <div class="spacer"></div>
+        <button type="button" class="btn btn-outline" data-close="settings-modal">取消</button>
+        <button type="button" class="btn btn-primary" id="btn-save-settings">保存设置</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Email HTML Preview Modal -->
+  <div class="modal-backdrop hidden" id="preview-modal">
+    <div class="modal-dialog modal-xl">
+      <div class="modal-header">
+        <div>
+          <h3 id="preview-modal-title">邮件排版预览</h3>
+          <p class="modal-sub" id="preview-modal-sub"></p>
+        </div>
+        <button type="button" class="icon-close" data-close="preview-modal">&times;</button>
+      </div>
+      <div class="modal-body preview-body">
+        <iframe id="preview-iframe" sandbox="" title="邮件内容预览"></iframe>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-container" id="toast-container"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
