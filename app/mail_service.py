@@ -1,15 +1,19 @@
 from __future__ import annotations
 
+import base64
 import html
 import smtplib
 from email.message import EmailMessage
 from email.utils import formataddr
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 import httpx
 
 from app.models import PubMedArticle
 from app.timezone_utils import now_local
+
+if TYPE_CHECKING:
+    from app.summarizer_service import ArticleSummary
 
 PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
     "qq": {
@@ -118,6 +122,8 @@ def build_pubmed_digest_email(
     articles: list[PubMedArticle],
     custom_note: str = "",
     unsubscribe_url: Optional[str] = None,
+    summaries: Optional[dict[str, Any]] = None,
+    attachment_filename: Optional[str] = None,
 ) -> tuple[str, str]:
     """Render an XSS-safe, scholarly HTML digest with DOI & Abstract for each PubMed article."""
     now_str = now_local().strftime("%Y-%m-%d %H:%M:%S")
@@ -184,6 +190,20 @@ def build_pubmed_digest_email(
                 abs_paragraphs.append(f'<p style="margin:0 0 8px 0;">{p_esc}</p>')
             abs_html = "".join(abs_paragraphs)
 
+            sm = summaries.get(art.pmid) if summaries else None
+            zh_summary_html = ""
+            if sm:
+                zh_title_esc = html.escape(sm.zh_title)
+                zh_sum_esc = html.escape(sm.zh_summary)
+                zh_summary_html = (
+                    '<div style="margin-bottom:10px;padding:10px 12px;background:#eff6ff;'
+                    'border-left:3px solid #2563eb;border-radius:6px;font-size:13px;line-height:1.6;color:#1e293b;">'
+                    f'<div style="font-weight:700;color:#1d4ed8;margin-bottom:3px;">中文总结：{zh_title_esc}</div>'
+                    f'<div>{zh_sum_esc}</div>'
+                    "</div>"
+                )
+                text_lines.append(f"中文总结 ({sm.zh_title}): {sm.zh_summary}")
+
             cards_html.append(
                 f"""
                 <div style="margin-bottom:16px;padding:18px 20px;border:1px solid #e2e8f0;border-radius:12px;background:#ffffff;">
@@ -200,6 +220,7 @@ def build_pubmed_digest_email(
                     {doi_badge}
                     {pmid_badge}
                   </div>
+                  {zh_summary_html}
                   <div style="font-size:13.5px;line-height:1.7;color:#334155;background:#f8fafc;padding:12px 14px;border-radius:8px;border-left:3px solid #cbd5e1;">
                     <div style="font-size:11px;font-weight:700;color:#64748b;letter-spacing:0.6px;margin-bottom:6px;text-transform:uppercase;">Abstract / 摘要</div>
                     {abs_html}
@@ -237,6 +258,15 @@ def build_pubmed_digest_email(
         )
         text_lines.extend(["", f"如需退订请访问: {unsubscribe_url}"])
 
+    att_banner = ""
+    if attachment_filename:
+        att_banner = (
+            '<div style="margin:0 0 14px;padding:10px 14px;background:#ecfdf5;border:1px solid #a7f3d0;'
+            'border-radius:8px;color:#065f46;font-size:13px;">'
+            f'📎 已随邮件附带中文文献总结 Word 文档：<strong>{html.escape(attachment_filename)}</strong>'
+            "</div>"
+        )
+
     html_body = f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head><meta charset="utf-8"><title>{html.escape(subject)}</title></head>
@@ -251,6 +281,7 @@ def build_pubmed_digest_email(
         <div><strong>检索式：</strong><code style="background:#e2e8f0;padding:2px 6px;border-radius:4px;color:#0f172a;">{html.escape(effective_query)}</code></div>
         <div><strong>本期篇数：</strong><strong style="color:#2563eb;">{len(articles)}</strong> 篇 &nbsp;·&nbsp; <strong>生成时间：</strong>{html.escape(now_str)}</div>
       </div>
+      {att_banner}
       {note_block}
       {''.join(cards_html)}
     </div>
@@ -272,6 +303,7 @@ def send_email_smtp(
     subject: str,
     html_body: str,
     text_body: str,
+    attachments: Optional[list[dict[str, Any]]] = None,
 ) -> None:
     sender_email = (cfg.get("sender_email") or cfg.get("smtp_username") or "").strip()
     sender_name = (cfg.get("sender_name") or "PubMed 文献速递").strip()
@@ -284,6 +316,14 @@ def send_email_smtp(
     msg["To"] = ", ".join(recipients)
     msg.set_content(text_body, subtype="plain", charset="utf-8")
     msg.add_alternative(html_body, subtype="html", charset="utf-8")
+
+    for att in attachments or []:
+        msg.add_attachment(
+            att["content"],
+            maintype="application",
+            subtype="vnd.openxmlformats-officedocument.wordprocessingml.document",
+            filename=att["filename"],
+        )
 
     client = _open_smtp_client(cfg)
     try:
@@ -308,6 +348,7 @@ def send_email_brevo(
     subject: str,
     html_body: str,
     text_body: str,
+    attachments: Optional[list[dict[str, Any]]] = None,
 ) -> None:
     api_key = (cfg.get("brevo_api_key") or "").strip()
     if not api_key:
@@ -317,6 +358,22 @@ def send_email_brevo(
     if not sender_email:
         raise ValueError("发件人邮箱不能为空，请填写已在 Brevo 验证的发件邮箱")
 
+    payload: dict[str, Any] = {
+        "sender": {"name": sender_name, "email": sender_email},
+        "to": [{"email": r} for r in recipients],
+        "subject": subject,
+        "htmlContent": html_body,
+        "textContent": text_body,
+    }
+    if attachments:
+        payload["attachment"] = [
+            {
+                "name": att["filename"],
+                "content": base64.b64encode(att["content"]).decode("ascii"),
+            }
+            for att in attachments
+        ]
+
     resp = httpx.post(
         "https://api.brevo.com/v3/smtp/email",
         headers={
@@ -324,14 +381,8 @@ def send_email_brevo(
             "Accept": "application/json",
             "Content-Type": "application/json",
         },
-        json={
-            "sender": {"name": sender_name, "email": sender_email},
-            "to": [{"email": r} for r in recipients],
-            "subject": subject,
-            "htmlContent": html_body,
-            "textContent": text_body,
-        },
-        timeout=20.0,
+        json=payload,
+        timeout=25.0,
     )
     if resp.status_code not in (200, 201, 202):
         detail = resp.text[:300]
@@ -348,6 +399,7 @@ def send_email_resend(
     subject: str,
     html_body: str,
     text_body: str,
+    attachments: Optional[list[dict[str, Any]]] = None,
 ) -> None:
     api_key = (cfg.get("resend_api_key") or "").strip()
     if not api_key:
@@ -355,20 +407,30 @@ def send_email_resend(
     sender_email = (cfg.get("sender_email") or cfg.get("smtp_username") or "onboarding@resend.dev").strip()
     sender_name = (cfg.get("sender_name") or "PubMed 文献速递").strip()
 
+    payload: dict[str, Any] = {
+        "from": f"{sender_name} <{sender_email}>",
+        "to": recipients,
+        "subject": subject,
+        "html": html_body,
+        "text": text_body,
+    }
+    if attachments:
+        payload["attachments"] = [
+            {
+                "filename": att["filename"],
+                "content": base64.b64encode(att["content"]).decode("ascii"),
+            }
+            for att in attachments
+        ]
+
     resp = httpx.post(
         "https://api.resend.com/emails",
         headers={
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
         },
-        json={
-            "from": f"{sender_name} <{sender_email}>",
-            "to": recipients,
-            "subject": subject,
-            "html": html_body,
-            "text": text_body,
-        },
-        timeout=20.0,
+        json=payload,
+        timeout=25.0,
     )
     if resp.status_code not in (200, 201, 202):
         detail = resp.text[:300]
@@ -385,16 +447,17 @@ def deliver_email(
     subject: str,
     html_body: str,
     text_body: str,
+    attachments: Optional[list[dict[str, Any]]] = None,
 ) -> tuple[str, str]:
     channel = get_effective_delivery_channel(cfg)
     if channel == "brevo":
-        send_email_brevo(cfg, recipients, subject, html_body, text_body)
+        send_email_brevo(cfg, recipients, subject, html_body, text_body, attachments=attachments)
         return "brevo", "sent"
     if channel == "resend":
-        send_email_resend(cfg, recipients, subject, html_body, text_body)
+        send_email_resend(cfg, recipients, subject, html_body, text_body, attachments=attachments)
         return "resend", "sent"
     if channel == "smtp":
-        send_email_smtp(cfg, recipients, subject, html_body, text_body)
+        send_email_smtp(cfg, recipients, subject, html_body, text_body, attachments=attachments)
         return "smtp", "sent"
     return "mock", "simulated"
 
