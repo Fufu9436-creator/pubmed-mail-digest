@@ -32,8 +32,9 @@ from app.database import (
 from app.mail_service import (
     PROVIDER_PRESETS,
     build_pubmed_digest_email,
-    send_email_smtp,
-    test_smtp_connection,
+    deliver_email,
+    get_effective_delivery_channel,
+    test_mail_connection,
 )
 from app.models import (
     PubMedSearchRequest,
@@ -94,8 +95,10 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
 def _mask_settings(cfg: dict[str, Any]) -> SmtpSettingsResponse:
+    channel = get_effective_delivery_channel(cfg)
     return SmtpSettingsResponse(
-        use_real_smtp=bool(cfg.get("use_real_smtp", False)),
+        delivery_channel=channel,  # type: ignore[arg-type]
+        use_real_smtp=(channel == "smtp"),
         provider=cfg.get("provider", "qq"),
         smtp_host=cfg.get("smtp_host", ""),
         smtp_port=int(cfg.get("smtp_port", 465)),
@@ -103,6 +106,8 @@ def _mask_settings(cfg: dict[str, Any]) -> SmtpSettingsResponse:
         smtp_starttls=bool(cfg.get("smtp_starttls", False)),
         smtp_username=cfg.get("smtp_username", ""),
         has_smtp_password=bool(cfg.get("smtp_password")),
+        has_brevo_api_key=bool(cfg.get("brevo_api_key")),
+        has_resend_api_key=bool(cfg.get("resend_api_key")),
         sender_name=cfg.get("sender_name", "PubMed 文献速递"),
         sender_email=cfg.get("sender_email", ""),
         has_ncbi_api_key=bool(cfg.get("ncbi_api_key")),
@@ -122,15 +127,42 @@ def _merge_settings(existing: dict[str, Any], payload: SmtpSettingsUpdate) -> di
     elif payload.smtp_password:
         merged["smtp_password"] = payload.smtp_password
 
+    if payload.clear_brevo_api_key:
+        merged["brevo_api_key"] = ""
+    elif payload.brevo_api_key:
+        merged["brevo_api_key"] = payload.brevo_api_key
+
+    if payload.clear_resend_api_key:
+        merged["resend_api_key"] = ""
+    elif payload.resend_api_key:
+        merged["resend_api_key"] = payload.resend_api_key
+
     if payload.clear_ncbi_api_key:
         merged["ncbi_api_key"] = ""
     elif payload.ncbi_api_key:
         merged["ncbi_api_key"] = payload.ncbi_api_key
 
+    skip_keys = {
+        "smtp_password",
+        "clear_smtp_password",
+        "brevo_api_key",
+        "clear_brevo_api_key",
+        "resend_api_key",
+        "clear_resend_api_key",
+        "ncbi_api_key",
+        "clear_ncbi_api_key",
+        "delivery_channel",
+    }
     for k, v in data.items():
-        if k in ("smtp_password", "clear_smtp_password", "ncbi_api_key", "clear_ncbi_api_key"):
+        if k in skip_keys:
             continue
         merged[k] = v
+
+    if payload.delivery_channel is not None:
+        merged["delivery_channel"] = payload.delivery_channel
+    else:
+        merged["delivery_channel"] = "smtp" if payload.use_real_smtp else "mock"
+    merged["use_real_smtp"] = merged["delivery_channel"] == "smtp"
 
     return merged
 
@@ -205,12 +237,15 @@ def unsubscribe_by_token(token: str):
 @app.get("/api/health")
 def health_check():
     cfg = get_settings_raw()
+    channel = get_effective_delivery_channel(cfg)
     return {
         "status": "ok",
         "local_time": _now_iso(),
         "timezone": get_app_tz_name(),
         "db_backend": get_db_backend(),
-        "use_real_smtp": bool(cfg.get("use_real_smtp", False)),
+        "delivery_channel": channel,
+        "real_delivery_enabled": channel != "mock",
+        "use_real_smtp": channel == "smtp",
         "admin_protected": bool(_admin_password()),
     }
 
@@ -270,7 +305,7 @@ def api_test_smtp(
 ):
     _require_admin(x_admin_password)
     merged = _merge_settings(get_settings_raw(), payload)
-    ok, message = test_smtp_connection(merged)
+    ok, message = test_mail_connection(merged)
     return {"ok": ok, "message": message}
 
 
@@ -290,8 +325,7 @@ def api_search_pubmed(req: PubMedSearchRequest):
 @app.post("/api/pubmed/send-test", response_model=SendLogResponse)
 def api_send_test_digest(req: SendTestDigestRequest):
     cfg = get_settings_raw()
-    use_real_smtp = bool(cfg.get("use_real_smtp"))
-    delivery_mode = "smtp" if use_real_smtp else "mock"
+    delivery_mode = get_effective_delivery_channel(cfg)
 
     search_req = PubMedSearchRequest(
         keywords=req.keywords,
@@ -323,19 +357,17 @@ def api_send_test_digest(req: SendTestDigestRequest):
 
     status = "simulated"
     error_message = None
-    if use_real_smtp:
-        try:
-            send_email_smtp(
-                cfg=cfg,
-                recipients=req.recipients,
-                subject=subject,
-                html_body=html_body,
-                text_body=text_body,
-            )
-            status = "sent"
-        except Exception as exc:
-            status = "failed"
-            error_message = str(exc)
+    try:
+        delivery_mode, status = deliver_email(
+            cfg=cfg,
+            recipients=req.recipients,
+            subject=subject,
+            html_body=html_body,
+            text_body=text_body,
+        )
+    except Exception as exc:
+        status = "failed"
+        error_message = str(exc)
 
     log = insert_send_log(
         {
