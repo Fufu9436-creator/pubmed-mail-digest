@@ -18,7 +18,11 @@ from app.database import (
     record_sent_pmids,
     update_subscription_fields,
 )
-from app.mail_service import build_pubmed_digest_email, send_email_smtp
+from app.mail_service import (
+    build_pubmed_digest_email,
+    deliver_email,
+    get_effective_delivery_channel,
+)
 from app.models import PubMedArticle, PubMedSearchRequest
 from app.pubmed_service import search_and_fetch_pubmed
 from app.timezone_utils import get_app_tz, now_iso, now_local
@@ -137,8 +141,7 @@ def execute_subscription(
             return None
 
     settings = get_settings_raw()
-    use_real_smtp = bool(settings.get("use_real_smtp"))
-    delivery_mode = "smtp" if use_real_smtp else "mock"
+    delivery_mode = get_effective_delivery_channel(settings)
     now_str = now_iso()
 
     articles: list[PubMedArticle] = []
@@ -214,17 +217,13 @@ def execute_subscription(
             unsubscribe_url=unsubscribe_url,
         )
 
-        if use_real_smtp:
-            send_email_smtp(
-                cfg=settings,
-                recipients=sub["recipients"],
-                subject=sub["subject"],
-                html_body=html_preview,
-                text_body=text_body,
-            )
-            status = "sent"
-        else:
-            status = "simulated"
+        delivery_mode, status = deliver_email(
+            cfg=settings,
+            recipients=sub["recipients"],
+            subject=sub["subject"],
+            html_body=html_preview,
+            text_body=text_body,
+        )
 
         if sub.get("dedupe_sent") and articles:
             record_sent_pmids(sub_id, [a.pmid for a in articles])
