@@ -194,15 +194,25 @@ def build_pubmed_digest_email(
             zh_summary_html = ""
             if sm:
                 zh_title_esc = html.escape(sm.zh_title)
-                zh_sum_esc = html.escape(sm.zh_summary)
+                sum_lines_html: list[str] = []
+                for raw_ln in sm.zh_summary.split("\n"):
+                    ln = raw_ln.strip()
+                    if not ln:
+                        continue
+                    ln_esc = html.escape(ln)
+                    for lbl in ("研究背景与目的：", "研究方法：", "主要结果：", "研究结论："):
+                        if ln_esc.startswith(lbl):
+                            ln_esc = f'<strong style="color:#1e40af;">{lbl}</strong>{ln_esc[len(lbl):]}'
+                            break
+                    sum_lines_html.append(f'<div style="margin-bottom:4px;">{ln_esc}</div>')
                 zh_summary_html = (
-                    '<div style="margin-bottom:10px;padding:10px 12px;background:#eff6ff;'
-                    'border-left:3px solid #2563eb;border-radius:6px;font-size:13px;line-height:1.6;color:#1e293b;">'
-                    f'<div style="font-weight:700;color:#1d4ed8;margin-bottom:3px;">中文总结：{zh_title_esc}</div>'
-                    f'<div>{zh_sum_esc}</div>'
+                    '<div style="margin-bottom:10px;padding:11px 13px;background:#eff6ff;'
+                    'border-left:3px solid #2563eb;border-radius:6px;font-size:13px;line-height:1.68;color:#1e293b;">'
+                    f'<div style="font-weight:700;color:#1d4ed8;margin-bottom:5px;">中文学术精要 · {zh_title_esc}</div>'
+                    f'{"".join(sum_lines_html)}'
                     "</div>"
                 )
-                text_lines.append(f"中文总结 ({sm.zh_title}): {sm.zh_summary}")
+                text_lines.append(f"中文学术精要 ({sm.zh_title}):\n{sm.zh_summary}")
 
             cards_html.append(
                 f"""
