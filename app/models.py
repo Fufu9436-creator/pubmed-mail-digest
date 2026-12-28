@@ -13,6 +13,7 @@ VALID_DAYS = {"mon", "tue", "wed", "thu", "fri", "sat", "sun"}
 
 ScheduleType = Literal["daily", "weekly", "monthly", "once"]
 ProviderPreset = Literal["qq", "163", "gmail", "outlook", "custom"]
+DeliveryChannel = Literal["mock", "brevo", "resend", "smtp"]
 
 
 def parse_recipients(value: Any) -> list[str]:
@@ -198,6 +199,7 @@ class SendTestDigestRequest(BaseModel):
 
 
 class SmtpSettingsUpdate(BaseModel):
+    delivery_channel: Optional[DeliveryChannel] = None
     use_real_smtp: bool = False
     provider: ProviderPreset = "qq"
     smtp_host: str = "smtp.qq.com"
@@ -207,6 +209,10 @@ class SmtpSettingsUpdate(BaseModel):
     smtp_username: str = ""
     smtp_password: Optional[str] = None
     clear_smtp_password: bool = False
+    brevo_api_key: Optional[str] = None
+    clear_brevo_api_key: bool = False
+    resend_api_key: Optional[str] = None
+    clear_resend_api_key: bool = False
     sender_name: str = "PubMed 文献速递"
     sender_email: str = ""
     ncbi_api_key: Optional[str] = None
@@ -216,6 +222,7 @@ class SmtpSettingsUpdate(BaseModel):
 
 
 class SmtpSettingsResponse(BaseModel):
+    delivery_channel: DeliveryChannel
     use_real_smtp: bool
     provider: ProviderPreset
     smtp_host: str
@@ -224,6 +231,8 @@ class SmtpSettingsResponse(BaseModel):
     smtp_starttls: bool
     smtp_username: str
     has_smtp_password: bool
+    has_brevo_api_key: bool
+    has_resend_api_key: bool
     sender_name: str
     sender_email: str
     has_ncbi_api_key: bool
