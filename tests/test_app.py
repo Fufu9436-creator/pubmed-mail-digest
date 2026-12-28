@@ -520,3 +520,79 @@ def test_brevo_and_resend_https_delivery(client):
         else:
             os.environ["SENDER_EMAIL"] = old_sender
 
+
+def test_summarizer_docx_and_attachment_download(client):
+    import io
+    from unittest.mock import MagicMock
+    from docx import Document
+    from app.docx_service import build_summary_docx
+    from app.pubmed_service import parse_pubmed_xml
+    from app.summarizer_service import summarize_articles
+
+    articles = parse_pubmed_xml(SAMPLE_PUBMED_XML)
+
+    # Test free translation path (mocked)
+    with patch("app.summarizer_service._translate_to_zh_free", return_value="中文测试总结：大模型用于机械通气撤机预测效果显著。"):
+        summaries = summarize_articles(articles, {})
+        assert len(summaries) == 2
+        assert summaries["40000001"].method == "auto_zh"
+
+    fname, docx_bytes = build_summary_docx(
+        subject="呼吸支持文献总结",
+        effective_query="mechanical ventilation[tiab]",
+        articles=articles,
+        summaries=summaries,
+        custom_note="测试附言",
+    )
+    assert fname.endswith(".docx")
+    doc = Document(io.BytesIO(docx_bytes))
+    full_text = "\n".join(p.text for p in doc.paragraphs)
+    assert "呼吸支持文献总结" in full_text
+    assert "中文测试总结" in full_text
+    assert len(doc.tables) == 1
+
+    # Test send-test generates & stores docx attachment and exposes download endpoint
+    with (
+        patch("app.main.search_and_fetch_pubmed", side_effect=_mock_search_and_fetch),
+        patch("app.summarizer_service._translate_to_zh_free", return_value="中文总结内容"),
+    ):
+        r_send = client.post(
+            "/api/pubmed/send-test",
+            json={
+                "keywords": ["respiratory"],
+                "recipients": ["1441958443@qq.com"],
+                "attach_docx": True,
+            },
+        )
+        assert r_send.status_code == 200
+        log = r_send.json()
+        assert log["has_attachment"] is True
+        assert log["attachment_filename"].endswith(".docx")
+        assert "已随邮件附带中文文献总结 Word 文档" in log["html_preview"]
+
+        r_dl = client.get(f"/api/logs/{log['id']}/docx")
+        assert r_dl.status_code == 200
+        assert "wordprocessingml" in r_dl.headers["content-type"]
+        dl_doc = Document(io.BytesIO(r_dl.content))
+        assert len(dl_doc.tables) == 1
+
+    # Test SMTP attachment MIME assembly
+    from app.mail_service import send_email_smtp
+
+    sent_msgs = []
+    mock_smtp = MagicMock()
+    mock_smtp.send_message.side_effect = lambda m: sent_msgs.append(m)
+    with patch("app.mail_service._open_smtp_client", return_value=mock_smtp):
+        send_email_smtp(
+            cfg={"smtp_username": "a@163.com", "sender_email": "a@163.com"},
+            recipients=["b@qq.com"],
+            subject="With Docx",
+            html_body="<p>hi</p>",
+            text_body="hi",
+            attachments=[{"filename": fname, "content": docx_bytes}],
+        )
+        assert len(sent_msgs) == 1
+        atts = list(sent_msgs[0].iter_attachments())
+        assert len(atts) == 1
+        assert atts[0].get_filename() == fname
+
