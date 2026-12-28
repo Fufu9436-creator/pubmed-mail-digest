@@ -58,9 +58,26 @@ def _infer_provider(smtp_host: str) -> str:
 
 def _default_settings_from_env() -> dict[str, Any]:
     smtp_host = os.environ.get("SMTP_HOST", "smtp.qq.com")
+    brevo_key = (os.environ.get("BREVO_API_KEY") or "").strip()
+    resend_key = (os.environ.get("RESEND_API_KEY") or "").strip()
+    use_smtp_env = _env_bool("USE_REAL_SMTP", False)
+
+    explicit_channel = (os.environ.get("MAIL_DELIVERY_CHANNEL") or "").strip().lower()
+    if explicit_channel in {"mock", "brevo", "resend", "smtp"}:
+        channel = explicit_channel
+    elif brevo_key:
+        channel = "brevo"
+    elif resend_key:
+        channel = "resend"
+    elif use_smtp_env:
+        channel = "smtp"
+    else:
+        channel = "mock"
+
     return {
         "configured_via_ui": False,
-        "use_real_smtp": _env_bool("USE_REAL_SMTP", False),
+        "delivery_channel": channel,
+        "use_real_smtp": channel == "smtp",
         "provider": _infer_provider(smtp_host),
         "smtp_host": smtp_host,
         "smtp_port": int(os.environ.get("SMTP_PORT", "465") or "465"),
@@ -68,6 +85,8 @@ def _default_settings_from_env() -> dict[str, Any]:
         "smtp_starttls": _env_bool("SMTP_STARTTLS", False),
         "smtp_username": os.environ.get("SMTP_USERNAME", ""),
         "smtp_password": os.environ.get("SMTP_PASSWORD", ""),
+        "brevo_api_key": brevo_key,
+        "resend_api_key": resend_key,
         "sender_name": os.environ.get("SENDER_NAME", "PubMed 文献速递"),
         "sender_email": os.environ.get("SENDER_EMAIL", ""),
         "ncbi_api_key": os.environ.get("NCBI_API_KEY", ""),
