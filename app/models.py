@@ -107,8 +107,10 @@ class SubscriptionCreateRequest(BaseModel):
     recipients: list[str]
     subject: Optional[str] = None
     custom_note: str = ""
+    attach_docx: bool = True
     dedupe_sent: bool = True
     skip_if_empty: bool = True
+    attach_docx: bool = True
     schedule_type: ScheduleType
     run_at: Optional[str] = None
     time_of_day: Optional[str] = "08:30"
@@ -180,6 +182,7 @@ class SendTestDigestRequest(BaseModel):
     recipients: list[str]
     subject: Optional[str] = None
     custom_note: str = ""
+    attach_docx: bool = True
 
     @field_validator("keywords", mode="before")
     @classmethod
@@ -218,6 +221,10 @@ class SmtpSettingsUpdate(BaseModel):
     ncbi_api_key: Optional[str] = None
     clear_ncbi_api_key: bool = False
     ncbi_email: str = ""
+    llm_api_key: Optional[str] = None
+    clear_llm_api_key: bool = False
+    llm_base_url: str = "https://api.deepseek.com/v1"
+    llm_model: str = "deepseek-chat"
     public_base_url: str = ""
 
 
@@ -237,6 +244,9 @@ class SmtpSettingsResponse(BaseModel):
     sender_email: str
     has_ncbi_api_key: bool
     ncbi_email: str
+    has_llm_api_key: bool
+    llm_base_url: str
+    llm_model: str
     public_base_url: str
     admin_protected: bool
     updated_at: str
@@ -258,6 +268,7 @@ class SubscriptionResponse(BaseModel):
     custom_note: str
     dedupe_sent: bool
     skip_if_empty: bool
+    attach_docx: bool
     schedule_type: ScheduleType
     run_at: Optional[str]
     time_of_day: Optional[str]
@@ -287,4 +298,6 @@ class SendLogResponse(BaseModel):
     status: str
     error_message: Optional[str]
     html_preview: str
+    attachment_filename: Optional[str] = None
+    has_attachment: bool = False
     created_at: str
