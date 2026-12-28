@@ -396,7 +396,9 @@
           custom_note: $("sub-note").value.trim(),
         }),
       });
-      const modeText = log.delivery_mode === "smtp" ? "已通过真实 SMTP 发送" : "已生成模拟邮件（请预览）";
+      const modeText = log.delivery_mode === "mock"
+        ? "已生成模拟邮件（请预览）"
+        : `已通过 ${log.delivery_mode.toUpperCase()} 真实发送`;
       showToast(`${modeText}：收录 ${log.article_count} 篇文献`, "success");
       loadLogs();
       openPreviewModal(log);
@@ -525,6 +527,14 @@
     $("sub-filter-email").value = "";
     loadSubscriptions();
   });
+  $("btn-admin-unlock").addEventListener("click", () => {
+    const pwd = window.prompt("请输入管理员密码（ADMIN_PASSWORD）以查看全部订阅：");
+    if (pwd && pwd.trim()) {
+      sessionStorage.setItem("pubmed_admin_pass", pwd.trim());
+      $("sub-filter-email").value = "";
+      loadSubscriptions();
+    }
+  });
 
   // Logs
   async function loadLogs() {
@@ -541,6 +551,16 @@
     }
   }
 
+  function deliveryModeLabel(mode) {
+    const m = {
+      brevo: "Brevo HTTPS",
+      resend: "Resend HTTPS",
+      smtp: "真实 SMTP",
+      mock: "模拟发信",
+    };
+    return m[mode] || mode;
+  }
+
   function renderLogs(logs) {
     const box = $("logs-list");
     if (!logs.length) {
@@ -554,7 +574,7 @@
         <div class="log-main">
           <div class="log-title">${escapeHtml(log.subject)}</div>
           <div class="log-meta">
-            <span>${log.delivery_mode === "smtp" ? "真实 SMTP" : "模拟发信"}</span> ·
+            <span>${deliveryModeLabel(log.delivery_mode)}</span> ·
             <span>收件人：${escapeHtml(log.recipients.join(", "))}</span> ·
             <span>文献：${log.article_count} 篇</span> ·
             <span>${escapeHtml(log.created_at.replace("T", " ").slice(0, 19))}</span>
@@ -615,17 +635,40 @@
     btn.addEventListener("click", () => applyPreset(btn.dataset.provider));
   });
 
+  function toggleChannelFields(channel) {
+    $("brevo-fields").classList.toggle("hidden", channel !== "brevo");
+    $("resend-fields").classList.toggle("hidden", channel !== "resend");
+    $("smtp-fields").classList.toggle("hidden", channel !== "smtp");
+  }
+
+  document.querySelectorAll('input[name="delivery-channel"]').forEach((radio) => {
+    radio.addEventListener("change", () => toggleChannelFields(radio.value));
+  });
+
   function updateModeBanner(cfg) {
-    const isReal = Boolean(cfg.use_real_smtp);
+    const ch = cfg.delivery_channel || (cfg.use_real_smtp ? "smtp" : "mock");
+    const isReal = ch !== "mock";
     $("mode-dot").classList.toggle("real", isReal);
-    $("mode-label").textContent = isReal
-      ? `真实 SMTP · ${cfg.sender_email || cfg.smtp_username || "已启用"}`
-      : "模拟发信模式（点击配置）";
+    const senderDisplay = cfg.sender_email || cfg.smtp_username || "已启用";
+    const labels = {
+      brevo: `Brevo HTTPS · ${senderDisplay}`,
+      resend: `Resend HTTPS · ${senderDisplay}`,
+      smtp: `真实 SMTP · ${senderDisplay}`,
+      mock: "模拟发信模式（点击配置）",
+    };
+    $("mode-label").textContent = labels[ch] || labels.mock;
+
     const notice = $("channel-notice");
     notice.classList.toggle("real", isReal);
-    notice.textContent = isReal
-      ? `将通过真实 SMTP (${cfg.smtp_host}) 自动向收件人发送邮件。`
-      : "当前为模拟发信模式，邮件将生成并保存至「推送记录」供在线预览。";
+    if (ch === "brevo") {
+      notice.textContent = `将通过 Brevo HTTPS API (${senderDisplay}) 自动向收件人发送真实邮件。`;
+    } else if (ch === "resend") {
+      notice.textContent = `将通过 Resend HTTPS API (${senderDisplay}) 自动向收件人发送真实邮件。`;
+    } else if (ch === "smtp") {
+      notice.textContent = `将通过真实 SMTP (${cfg.smtp_host}) 自动向收件人发送邮件。`;
+    } else {
+      notice.textContent = "当前为模拟发信模式，邮件将生成并保存至「推送记录」供在线预览。";
+    }
   }
 
   async function loadSettings() {
@@ -637,6 +680,7 @@
     state.presets = presets;
     state.settings = cfg;
     state.adminProtected = cfg.admin_protected;
+    $("btn-admin-unlock").classList.toggle("hidden", !cfg.admin_protected);
     if (health.timezone) {
       $("tz-badge").textContent = `(时区: ${health.timezone})`;
     }
@@ -647,8 +691,10 @@
     const cfg = state.settings;
     if (!cfg) return;
     $("admin-pass-box").classList.toggle("hidden", !cfg.admin_protected);
-    $("radio-mode-mock").checked = !cfg.use_real_smtp;
-    $("radio-mode-real").checked = cfg.use_real_smtp;
+    const ch = cfg.delivery_channel || (cfg.use_real_smtp ? "smtp" : "mock");
+    const radio = $(`radio-ch-${ch}`);
+    if (radio) radio.checked = true;
+    toggleChannelFields(ch);
     applyPreset(cfg.provider || "qq");
     $("set-smtp-host").value = cfg.smtp_host || "";
     $("set-smtp-port").value = cfg.smtp_port || 465;
@@ -657,6 +703,10 @@
     $("set-smtp-user").value = cfg.smtp_username || "";
     $("set-smtp-pass").value = "";
     $("smtp-pwd-status").textContent = cfg.has_smtp_password ? "（已保存）" : "";
+    $("set-brevo-key").value = "";
+    $("brevo-key-status").textContent = cfg.has_brevo_api_key ? "（已保存）" : "";
+    $("set-resend-key").value = "";
+    $("resend-key-status").textContent = cfg.has_resend_api_key ? "（已保存）" : "";
     $("set-sender-name").value = cfg.sender_name || "PubMed 文献速递";
     $("set-sender-email").value = cfg.sender_email || "";
     $("set-ncbi-key").value = "";
@@ -670,9 +720,11 @@
     const activePreset = document.querySelector(".preset-btn.active")?.dataset.provider || "custom";
     const adminPass = $("set-admin-pass").value.trim();
     if (adminPass) sessionStorage.setItem("pubmed_admin_pass", adminPass);
+    const channel = document.querySelector('input[name="delivery-channel"]:checked')?.value || "mock";
 
     return {
-      use_real_smtp: $("radio-mode-real").checked,
+      delivery_channel: channel,
+      use_real_smtp: channel === "smtp",
       provider: activePreset,
       smtp_host: $("set-smtp-host").value.trim(),
       smtp_port: Number($("set-smtp-port").value || 465),
@@ -680,6 +732,8 @@
       smtp_starttls: $("set-smtp-starttls").checked,
       smtp_username: $("set-smtp-user").value.trim(),
       smtp_password: $("set-smtp-pass").value || null,
+      brevo_api_key: $("set-brevo-key").value.trim() || null,
+      resend_api_key: $("set-resend-key").value.trim() || null,
       sender_name: $("set-sender-name").value.trim() || "PubMed 文献速递",
       sender_email: $("set-sender-email").value.trim(),
       ncbi_api_key: $("set-ncbi-key").value.trim() || null,
