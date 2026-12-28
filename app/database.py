@@ -91,6 +91,9 @@ def _default_settings_from_env() -> dict[str, Any]:
         "sender_email": os.environ.get("SENDER_EMAIL", ""),
         "ncbi_api_key": os.environ.get("NCBI_API_KEY", ""),
         "ncbi_email": os.environ.get("NCBI_EMAIL", ""),
+        "llm_api_key": os.environ.get("LLM_API_KEY", ""),
+        "llm_base_url": os.environ.get("LLM_BASE_URL", "https://api.deepseek.com/v1"),
+        "llm_model": os.environ.get("LLM_MODEL", "deepseek-chat"),
         "public_base_url": os.environ.get("PUBLIC_BASE_URL", ""),
         "updated_at": now_iso(),
     }
@@ -169,6 +172,7 @@ DDL_STATEMENTS = [
         custom_note TEXT NOT NULL,
         dedupe_sent INTEGER NOT NULL DEFAULT 1,
         skip_if_empty INTEGER NOT NULL DEFAULT 1,
+        attach_docx INTEGER NOT NULL DEFAULT 1,
         schedule_type TEXT NOT NULL,
         run_at TEXT,
         time_of_day TEXT,
@@ -205,6 +209,8 @@ DDL_STATEMENTS = [
         status TEXT NOT NULL,
         error_message TEXT,
         html_preview TEXT NOT NULL,
+        attachment_filename TEXT,
+        attachment_b64 TEXT,
         created_at TEXT NOT NULL
     )
     """,
@@ -220,13 +226,23 @@ def init_db() -> None:
         for stmt in DDL_STATEMENTS:
             db.execute(stmt)
 
-        # Safe schema migration for existing SQLite or Postgres tables lacking last_slot_key
+        # Safe schema migration for existing SQLite or Postgres tables
         if pg:
             db.execute("ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS last_slot_key TEXT")
+            db.execute("ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS attach_docx INTEGER NOT NULL DEFAULT 1")
+            db.execute("ALTER TABLE send_logs ADD COLUMN IF NOT EXISTS attachment_filename TEXT")
+            db.execute("ALTER TABLE send_logs ADD COLUMN IF NOT EXISTS attachment_b64 TEXT")
         else:
-            cols = [r["name"] for r in db.execute("PRAGMA table_info(subscriptions)").fetchall()]
-            if "last_slot_key" not in cols:
+            sub_cols = [r["name"] for r in db.execute("PRAGMA table_info(subscriptions)").fetchall()]
+            if "last_slot_key" not in sub_cols:
                 db.execute("ALTER TABLE subscriptions ADD COLUMN last_slot_key TEXT")
+            if "attach_docx" not in sub_cols:
+                db.execute("ALTER TABLE subscriptions ADD COLUMN attach_docx INTEGER NOT NULL DEFAULT 1")
+            log_cols = [r["name"] for r in db.execute("PRAGMA table_info(send_logs)").fetchall()]
+            if "attachment_filename" not in log_cols:
+                db.execute("ALTER TABLE send_logs ADD COLUMN attachment_filename TEXT")
+            if "attachment_b64" not in log_cols:
+                db.execute("ALTER TABLE send_logs ADD COLUMN attachment_b64 TEXT")
 
         row = db.execute("SELECT COUNT(*) AS cnt FROM settings WHERE id = 1").fetchone()
         cnt = row["cnt"] if isinstance(row, dict) else row[0]
@@ -292,6 +308,7 @@ def _row_to_subscription(r: Any, pmid_count: int = 0) -> dict[str, Any]:
         "custom_note": r["custom_note"],
         "dedupe_sent": bool(r["dedupe_sent"]),
         "skip_if_empty": bool(r["skip_if_empty"]),
+        "attach_docx": bool(r["attach_docx"]) if r["attach_docx"] is not None else True,
         "schedule_type": r["schedule_type"],
         "run_at": r["run_at"],
         "time_of_day": r["time_of_day"],
@@ -315,10 +332,10 @@ def insert_subscription(sub: dict[str, Any]) -> dict[str, Any]:
             INSERT INTO subscriptions (
                 id, unsubscribe_token, name, keywords_json, operator, field, raw_query,
                 effective_query, days_back, max_results, sort_by, recipients_json,
-                subject, custom_note, dedupe_sent, skip_if_empty, schedule_type,
+                subject, custom_note, dedupe_sent, skip_if_empty, attach_docx, schedule_type,
                 run_at, time_of_day, days_of_week_json, day_of_month, status,
                 last_slot_key, last_run_at, last_status, last_error, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 sub["id"],
@@ -337,6 +354,7 @@ def insert_subscription(sub: dict[str, Any]) -> dict[str, Any]:
                 sub["custom_note"],
                 1 if sub["dedupe_sent"] else 0,
                 1 if sub["skip_if_empty"] else 0,
+                1 if sub.get("attach_docx", True) else 0,
                 sub["schedule_type"],
                 sub.get("run_at"),
                 sub.get("time_of_day"),
@@ -455,8 +473,8 @@ def insert_send_log(log: dict[str, Any]) -> dict[str, Any]:
             INSERT INTO send_logs (
                 id, subscription_id, subscription_name, triggered_by, delivery_mode,
                 recipients_json, subject, effective_query, article_count, status,
-                error_message, html_preview, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                error_message, html_preview, attachment_filename, attachment_b64, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 log["id"],
@@ -471,10 +489,29 @@ def insert_send_log(log: dict[str, Any]) -> dict[str, Any]:
                 log["status"],
                 log.get("error_message"),
                 log["html_preview"],
+                log.get("attachment_filename"),
+                log.get("attachment_b64"),
                 log["created_at"],
             ),
         )
-    return log
+    return {
+        **log,
+        "has_attachment": bool(log.get("attachment_b64")),
+    }
+
+
+def get_send_log_attachment(log_id: str) -> Optional[tuple[str, bytes]]:
+    import base64
+
+    with get_conn() as db:
+        row = db.execute(
+            "SELECT attachment_filename, attachment_b64 FROM send_logs WHERE id = ?",
+            (log_id,),
+        ).fetchone()
+        if not row or not row["attachment_b64"]:
+            return None
+        fname = row["attachment_filename"] or "PubMed文献中文总结.docx"
+        return fname, base64.b64decode(row["attachment_b64"])
 
 
 def list_send_logs(
@@ -484,7 +521,11 @@ def list_send_logs(
 ) -> list[dict[str, Any]]:
     with get_conn() as db:
         rows = db.execute(
-            "SELECT * FROM send_logs ORDER BY created_at DESC LIMIT ?", (limit * 3,)
+            "SELECT id, subscription_id, subscription_name, triggered_by, delivery_mode, "
+            "recipients_json, subject, effective_query, article_count, status, error_message, "
+            "html_preview, attachment_filename, (attachment_b64 IS NOT NULL AND attachment_b64 != '') AS has_att, "
+            "created_at FROM send_logs ORDER BY created_at DESC LIMIT ?",
+            (limit * 3,),
         ).fetchall()
         result: list[dict[str, Any]] = []
         for r in rows:
@@ -509,6 +550,8 @@ def list_send_logs(
                     "status": r["status"],
                     "error_message": r["error_message"],
                     "html_preview": r["html_preview"],
+                    "attachment_filename": r["attachment_filename"],
+                    "has_attachment": bool(r["has_att"]),
                     "created_at": r["created_at"],
                 }
             )
