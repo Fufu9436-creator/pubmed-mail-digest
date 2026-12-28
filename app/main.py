@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import html
 import os
 import secrets
@@ -8,10 +9,11 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal, Optional
+from urllib.parse import quote
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, Header, HTTPException, Query
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from app.database import (
@@ -19,6 +21,7 @@ from app.database import (
     clear_sent_pmids,
     delete_subscription_record,
     get_db_backend,
+    get_send_log_attachment,
     get_settings_raw,
     get_subscription,
     get_subscription_by_token,
@@ -29,6 +32,7 @@ from app.database import (
     list_subscriptions,
     save_settings_raw,
 )
+from app.docx_service import build_summary_docx
 from app.mail_service import (
     PROVIDER_PRESETS,
     build_pubmed_digest_email,
@@ -47,6 +51,7 @@ from app.models import (
     SubscriptionResponse,
 )
 from app.pubmed_service import build_pubmed_query, search_and_fetch_pubmed
+from app.summarizer_service import summarize_articles
 from app.scheduler_service import (
     execute_subscription,
     format_schedule_display,
@@ -112,6 +117,9 @@ def _mask_settings(cfg: dict[str, Any]) -> SmtpSettingsResponse:
         sender_email=cfg.get("sender_email", ""),
         has_ncbi_api_key=bool(cfg.get("ncbi_api_key")),
         ncbi_email=cfg.get("ncbi_email", ""),
+        has_llm_api_key=bool(cfg.get("llm_api_key")),
+        llm_base_url=cfg.get("llm_base_url", "https://api.deepseek.com/v1"),
+        llm_model=cfg.get("llm_model", "deepseek-chat"),
         public_base_url=cfg.get("public_base_url", ""),
         admin_protected=bool(_admin_password()),
         updated_at=cfg.get("updated_at", ""),
@@ -142,6 +150,11 @@ def _merge_settings(existing: dict[str, Any], payload: SmtpSettingsUpdate) -> di
     elif payload.ncbi_api_key:
         merged["ncbi_api_key"] = payload.ncbi_api_key
 
+    if payload.clear_llm_api_key:
+        merged["llm_api_key"] = ""
+    elif payload.llm_api_key:
+        merged["llm_api_key"] = payload.llm_api_key
+
     skip_keys = {
         "smtp_password",
         "clear_smtp_password",
@@ -151,6 +164,8 @@ def _merge_settings(existing: dict[str, Any], payload: SmtpSettingsUpdate) -> di
         "clear_resend_api_key",
         "ncbi_api_key",
         "clear_ncbi_api_key",
+        "llm_api_key",
+        "clear_llm_api_key",
         "delivery_channel",
     }
     for k, v in data.items():
@@ -185,6 +200,7 @@ def _to_sub_response(sub: dict[str, Any]) -> SubscriptionResponse:
         custom_note=sub["custom_note"],
         dedupe_sent=bool(sub.get("dedupe_sent", True)),
         skip_if_empty=bool(sub.get("skip_if_empty", True)),
+        attach_docx=bool(sub.get("attach_docx", True)),
         schedule_type=sub["schedule_type"],
         run_at=sub.get("run_at"),
         time_of_day=sub.get("time_of_day"),
@@ -348,11 +364,29 @@ def api_send_test_digest(req: SendTestDigestRequest):
     kw_label = " ".join(req.keywords) if req.keywords else (req.raw_query or "PubMed 文献")
     subject = (req.subject or "").strip() or f"【PubMed 文献速递】{kw_label}"
 
+    summaries = None
+    attachments: list[dict[str, Any]] = []
+    att_filename: Optional[str] = None
+    att_b64: Optional[str] = None
+    if req.attach_docx and res.articles:
+        summaries = summarize_articles(res.articles, cfg)
+        att_filename, docx_bytes = build_summary_docx(
+            subject=subject,
+            effective_query=res.effective_query,
+            articles=res.articles,
+            summaries=summaries,
+            custom_note=req.custom_note,
+        )
+        att_b64 = base64.b64encode(docx_bytes).decode("ascii")
+        attachments.append({"filename": att_filename, "content": docx_bytes})
+
     html_body, text_body = build_pubmed_digest_email(
         subject=subject,
         effective_query=res.effective_query,
         articles=res.articles,
         custom_note=req.custom_note,
+        summaries=summaries,
+        attachment_filename=att_filename,
     )
 
     status = "simulated"
@@ -364,6 +398,7 @@ def api_send_test_digest(req: SendTestDigestRequest):
             subject=subject,
             html_body=html_body,
             text_body=text_body,
+            attachments=attachments,
         )
     except Exception as exc:
         status = "failed"
@@ -383,6 +418,8 @@ def api_send_test_digest(req: SendTestDigestRequest):
             "status": status,
             "error_message": error_message,
             "html_preview": html_body,
+            "attachment_filename": att_filename,
+            "attachment_b64": att_b64,
             "created_at": _now_iso(),
         }
     )
@@ -434,6 +471,7 @@ def api_create_subscription(req: SubscriptionCreateRequest):
         "custom_note": req.custom_note.strip(),
         "dedupe_sent": req.dedupe_sent,
         "skip_if_empty": req.skip_if_empty,
+        "attach_docx": req.attach_docx,
         "schedule_type": req.schedule_type,
         "run_at": req.run_at,
         "time_of_day": req.time_of_day,
@@ -510,6 +548,21 @@ def api_list_logs(
         SendLogResponse(**log)
         for log in list_send_logs(limit=limit, email_filter=email, subscription_id=subscription_id)
     ]
+
+
+@app.get("/api/logs/{log_id}/docx")
+def api_download_log_docx(log_id: str):
+    att = get_send_log_attachment(log_id)
+    if not att:
+        raise HTTPException(status_code=404, detail="该推送记录没有 Word 附件")
+    filename, content = att
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"
+        },
+    )
 
 
 @app.delete("/api/logs")
