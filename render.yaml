@@ -7,29 +7,11 @@ services:
     envVars:
       - key: APP_TIMEZONE
         value: Asia/Shanghai
+      - key: USE_REAL_SMTP
+        value: "false"
+      - key: SENDER_NAME
+        value: PubMed 文献速递
       - key: ADMIN_PASSWORD
         generateValue: true
       - key: CRON_SECRET
         generateValue: true
-      - key: DATABASE_URL
-        sync: false
-      - key: PUBLIC_BASE_URL
-        sync: false
-      - key: USE_REAL_SMTP
-        value: "true"
-      - key: SMTP_HOST
-        value: smtp.qq.com
-      - key: SMTP_PORT
-        value: "465"
-      - key: SMTP_SSL
-        value: "true"
-      - key: SMTP_STARTTLS
-        value: "false"
-      - key: SMTP_USERNAME
-        sync: false
-      - key: SMTP_PASSWORD
-        sync: false
-      - key: SENDER_NAME
-        value: PubMed 文献速递
-      - key: SENDER_EMAIL
-        sync: false
