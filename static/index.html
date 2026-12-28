@@ -70,9 +70,10 @@
                     type="text"
                     id="keyword-input"
                     class="chip-text-input"
-                    placeholder="输入关键词按回车添加，例如：respiratory therapy、large language model..."
+                    placeholder="输入英文关键词按回车添加，例如：respiratory therapy、large language model..."
                   />
                 </div>
+                <div class="field-hint" style="margin-top:6px;">提示：PubMed 文献以英文为主，建议使用英文关键词（如 respiratory、ARDS、mechanical ventilation）。</div>
                 <div class="quick-examples">
                   <span class="hint-label">热门示例：</span>
                   <button type="button" class="example-chip" data-kws="large language model,clinical">LLM + Clinical</button>
@@ -324,6 +325,7 @@
               <input type="text" id="sub-filter-email" placeholder="按收件人邮箱筛选..." />
               <button type="button" class="btn btn-primary btn-sm" id="btn-filter-subs">查询</button>
               <button type="button" class="btn btn-outline btn-sm" id="btn-show-all-subs">显示全部</button>
+              <button type="button" class="btn btn-outline btn-sm hidden" id="btn-admin-unlock">管理员解锁</button>
             </div>
           </div>
           <div id="subscriptions-list" class="subs-grid"></div>
@@ -375,61 +377,100 @@
 
         <div class="mode-switch-cards">
           <label class="mode-card">
-            <input type="radio" name="smtp-mode" value="mock" id="radio-mode-mock" checked />
+            <input type="radio" name="delivery-channel" value="mock" id="radio-ch-mock" checked />
             <div>
               <div class="mc-title">模拟发信模式（零配置体验）</div>
               <div class="mc-desc">正常检索真实 PubMed 文献并生成排版邮件，保存至「推送记录」预览</div>
             </div>
           </label>
           <label class="mode-card">
-            <input type="radio" name="smtp-mode" value="real" id="radio-mode-real" />
+            <input type="radio" name="delivery-channel" value="brevo" id="radio-ch-brevo" />
             <div>
-              <div class="mc-title">真实 SMTP 发信模式</div>
-              <div class="mc-desc">使用下方发件箱授权码，到点自动向所有订阅者的邮箱发送真实邮件</div>
+              <div class="mc-title">Brevo HTTPS API（Render 免费版推荐）</div>
+              <div class="mc-desc">每日 300 封免费 · 无需买域名 · 走 443 端口不被 Render 拦截</div>
+            </div>
+          </label>
+          <label class="mode-card">
+            <input type="radio" name="delivery-channel" value="resend" id="radio-ch-resend" />
+            <div>
+              <div class="mc-title">Resend HTTPS API（每月 3000 封免费）</div>
+              <div class="mc-desc">走 443 端口 · 适合已绑定自有域名的发件场景</div>
+            </div>
+          </label>
+          <label class="mode-card">
+            <input type="radio" name="delivery-channel" value="smtp" id="radio-ch-smtp" />
+            <div>
+              <div class="mc-title">传统 SMTP（QQ/163/Gmail）</div>
+              <div class="mc-desc">适合本地或 VPS；注：Render 免费版会封禁出站 465/587 端口</div>
             </div>
           </label>
         </div>
 
-        <div class="preset-row">
-          <span class="hint-label">邮箱服务商预设：</span>
-          <button type="button" class="preset-btn active" data-provider="qq">QQ 邮箱</button>
-          <button type="button" class="preset-btn" data-provider="163">163 邮箱</button>
-          <button type="button" class="preset-btn" data-provider="gmail">Gmail</button>
-          <button type="button" class="preset-btn" data-provider="outlook">Outlook</button>
-          <button type="button" class="preset-btn" data-provider="custom">自定义</button>
+        <div id="brevo-fields" class="hidden">
+          <div class="preset-tip">
+            在 <a href="https://app.brevo.com/" target="_blank" rel="noopener">Brevo</a> 免费注册并验证发件邮箱后，前往「SMTP &amp; API → API Keys」生成一个 API Key 填入下方即可。
+          </div>
+          <div class="field-group">
+            <label>Brevo API Key <span id="brevo-key-status" class="pwd-badge"></span></label>
+            <input type="password" id="set-brevo-key" placeholder="xkeysib-...（留空表示保持不变）" />
+          </div>
         </div>
-        <div class="preset-tip" id="preset-tip"></div>
+
+        <div id="resend-fields" class="hidden">
+          <div class="preset-tip">
+            在 <a href="https://resend.com/" target="_blank" rel="noopener">Resend</a> 获取 API Key（未绑域名时发件人可填 onboarding@resend.dev 测试）。
+          </div>
+          <div class="field-group">
+            <label>Resend API Key <span id="resend-key-status" class="pwd-badge"></span></label>
+            <input type="password" id="set-resend-key" placeholder="re_...（留空表示保持不变）" />
+          </div>
+        </div>
+
+        <div id="smtp-fields">
+          <div class="preset-row">
+            <span class="hint-label">邮箱服务商预设：</span>
+            <button type="button" class="preset-btn active" data-provider="qq">QQ 邮箱</button>
+            <button type="button" class="preset-btn" data-provider="163">163 邮箱</button>
+            <button type="button" class="preset-btn" data-provider="gmail">Gmail</button>
+            <button type="button" class="preset-btn" data-provider="outlook">Outlook</button>
+            <button type="button" class="preset-btn" data-provider="custom">自定义</button>
+          </div>
+          <div class="preset-tip" id="preset-tip"></div>
+
+          <div class="form-grid-2">
+            <div class="field-group">
+              <label>SMTP 服务器</label>
+              <input type="text" id="set-smtp-host" placeholder="smtp.qq.com" />
+            </div>
+            <div class="field-group">
+              <label>SMTP 端口</label>
+              <input type="number" id="set-smtp-port" value="465" />
+            </div>
+            <div class="field-group">
+              <label>发件账号（邮箱地址）</label>
+              <input type="text" id="set-smtp-user" placeholder="yourname@163.com" />
+            </div>
+            <div class="field-group">
+              <label>授权码 / 应用专用密码 <span id="smtp-pwd-status" class="pwd-badge"></span></label>
+              <input type="password" id="set-smtp-pass" placeholder="留空表示保持已保存的密码不变" />
+            </div>
+          </div>
+
+          <div class="checkbox-row-inline">
+            <label class="check-item"><input type="checkbox" id="set-smtp-ssl" checked /> <span>使用 SSL（465 端口）</span></label>
+            <label class="check-item"><input type="checkbox" id="set-smtp-starttls" /> <span>使用 STARTTLS（587 端口）</span></label>
+          </div>
+        </div>
 
         <div class="form-grid-2">
-          <div class="field-group">
-            <label>SMTP 服务器</label>
-            <input type="text" id="set-smtp-host" placeholder="smtp.qq.com" />
-          </div>
-          <div class="field-group">
-            <label>SMTP 端口</label>
-            <input type="number" id="set-smtp-port" value="465" />
-          </div>
-          <div class="field-group">
-            <label>发件账号（邮箱地址）</label>
-            <input type="text" id="set-smtp-user" placeholder="yourname@qq.com" />
-          </div>
-          <div class="field-group">
-            <label>授权码 / 应用专用密码 <span id="smtp-pwd-status" class="pwd-badge"></span></label>
-            <input type="password" id="set-smtp-pass" placeholder="留空表示保持已保存的密码不变" />
-          </div>
           <div class="field-group">
             <label>发件人显示名称</label>
             <input type="text" id="set-sender-name" placeholder="PubMed 文献速递" />
           </div>
           <div class="field-group">
-            <label>发件人邮箱（通常同发件账号）</label>
-            <input type="text" id="set-sender-email" placeholder="yourname@qq.com" />
+            <label>发件人邮箱（Brevo/SMTP 必填）</label>
+            <input type="text" id="set-sender-email" placeholder="pubmedmaildigest@163.com" />
           </div>
-        </div>
-
-        <div class="checkbox-row-inline">
-          <label class="check-item"><input type="checkbox" id="set-smtp-ssl" checked /> <span>使用 SSL（465 端口）</span></label>
-          <label class="check-item"><input type="checkbox" id="set-smtp-starttls" /> <span>使用 STARTTLS（587 端口）</span></label>
         </div>
 
         <hr class="divider" />
