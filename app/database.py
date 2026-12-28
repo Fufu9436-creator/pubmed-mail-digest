@@ -43,11 +43,26 @@ def _env_bool(name: str, default: bool) -> bool:
     return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _infer_provider(smtp_host: str) -> str:
+    h = smtp_host.lower()
+    if "163.com" in h:
+        return "163"
+    if "gmail.com" in h:
+        return "gmail"
+    if "office365" in h or "outlook" in h:
+        return "outlook"
+    if "qq.com" in h:
+        return "qq"
+    return "custom"
+
+
 def _default_settings_from_env() -> dict[str, Any]:
+    smtp_host = os.environ.get("SMTP_HOST", "smtp.qq.com")
     return {
+        "configured_via_ui": False,
         "use_real_smtp": _env_bool("USE_REAL_SMTP", False),
-        "provider": "qq",
-        "smtp_host": os.environ.get("SMTP_HOST", "smtp.qq.com"),
+        "provider": _infer_provider(smtp_host),
+        "smtp_host": smtp_host,
         "smtp_port": int(os.environ.get("SMTP_PORT", "465") or "465"),
         "smtp_ssl": _env_bool("SMTP_SSL", True),
         "smtp_starttls": _env_bool("SMTP_STARTTLS", False),
@@ -217,6 +232,9 @@ def get_settings_raw() -> dict[str, Any]:
         if not row:
             return defaults
         cfg = json.loads(row["config_json"])
+        if not cfg.get("configured_via_ui"):
+            defaults["updated_at"] = row["updated_at"]
+            return defaults
         defaults.update(cfg)
         defaults["updated_at"] = row["updated_at"]
         return defaults
@@ -224,6 +242,7 @@ def get_settings_raw() -> dict[str, Any]:
 
 def save_settings_raw(new_cfg: dict[str, Any]) -> dict[str, Any]:
     now = now_iso()
+    new_cfg["configured_via_ui"] = True
     new_cfg["updated_at"] = now
     with get_conn() as db:
         db.execute(
