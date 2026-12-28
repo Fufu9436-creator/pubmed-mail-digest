@@ -344,6 +344,7 @@
       custom_note: $("sub-note").value.trim(),
       dedupe_sent: $("opt-dedupe").checked,
       skip_if_empty: $("opt-skip-empty").checked,
+      attach_docx: $("opt-attach-docx").checked,
       schedule_type: state.freq,
       time_of_day: state.freq === "once" ? null : $("opt-time-of-day").value,
       days_of_week: state.freq === "weekly" ? state.daysOfWeek : [],
@@ -394,6 +395,7 @@
           recipients: recipientsRaw,
           subject: $("sub-subject").value.trim() || null,
           custom_note: $("sub-note").value.trim(),
+          attach_docx: $("opt-attach-docx").checked,
         }),
       });
       const modeText = log.delivery_mode === "mock"
@@ -581,8 +583,9 @@
           </div>
           ${log.error_message ? `<div class="log-error">${escapeHtml(log.error_message)}</div>` : ""}
         </div>
-        <div style="display:flex;align-items:center;gap:8px;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <span class="status-pill st-${escapeHtml(log.status)}">${statusLabel(log.status)}</span>
+          ${log.has_attachment ? `<a class="btn btn-outline btn-sm" href="/api/logs/${encodeURIComponent(log.id)}/docx" target="_blank" rel="noopener">下载 Word 总结</a>` : ""}
           <button type="button" class="btn btn-outline btn-sm" data-preview-idx="${idx}">预览邮件</button>
         </div>
       </div>
@@ -713,6 +716,10 @@
     $("ncbi-key-status").textContent = cfg.has_ncbi_api_key ? "（已保存）" : "";
     $("set-ncbi-email").value = cfg.ncbi_email || "";
     $("set-base-url").value = cfg.public_base_url || window.location.origin;
+    $("set-llm-base-url").value = cfg.llm_base_url || "https://api.deepseek.com/v1";
+    $("set-llm-model").value = cfg.llm_model || "deepseek-chat";
+    $("set-llm-key").value = "";
+    $("llm-key-status").textContent = cfg.has_llm_api_key ? "（已保存）" : "";
     $("settings-modal").classList.remove("hidden");
   }
 
@@ -739,6 +746,9 @@
       ncbi_api_key: $("set-ncbi-key").value.trim() || null,
       ncbi_email: $("set-ncbi-email").value.trim(),
       public_base_url: $("set-base-url").value.trim(),
+      llm_base_url: $("set-llm-base-url").value.trim() || "https://api.deepseek.com/v1",
+      llm_model: $("set-llm-model").value.trim() || "deepseek-chat",
+      llm_api_key: $("set-llm-key").value.trim() || null,
     };
   }
 
