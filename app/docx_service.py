@@ -199,12 +199,28 @@ def build_summary_docx(
         _set_run_font(p_meta.add_run("PubMed："), size_pt=9.0, bold=True, color_rgb=(29, 78, 216))
         _add_hyperlink(p_meta, f"PMID {art.pmid}", art.pubmed_url)
 
-        # Chinese Summary Box
-        p_sum = doc.add_paragraph()
-        p_sum.paragraph_format.space_after = Pt(5)
-        _shade_element(p_sum._p, "EFF6FF")
-        _set_run_font(p_sum.add_run("【中文总结】"), size_pt=10.0, bold=True, color_rgb=(29, 78, 216))
-        _set_run_font(p_sum.add_run(zh_summary), size_pt=10.0, color_rgb=(15, 23, 42))
+        # Chinese Academic Summary Box
+        p_sum_hdr = doc.add_paragraph()
+        p_sum_hdr.paragraph_format.space_before = Pt(2)
+        p_sum_hdr.paragraph_format.space_after = Pt(2)
+        _shade_element(p_sum_hdr._p, "EFF6FF")
+        _set_run_font(p_sum_hdr.add_run("中文学术精要"), size_pt=10.5, bold=True, color_rgb=(29, 78, 216))
+
+        sum_lines = [ln.strip() for ln in zh_summary.split("\n") if ln.strip()] or [zh_summary]
+        for l_idx, line in enumerate(sum_lines):
+            p_line = doc.add_paragraph()
+            p_line.paragraph_format.line_spacing = 1.35
+            p_line.paragraph_format.space_after = Pt(6 if l_idx == len(sum_lines) - 1 else 2)
+            _shade_element(p_line._p, "EFF6FF")
+            matched_label = False
+            for lbl in ("研究背景与目的：", "研究方法：", "主要结果：", "研究结论："):
+                if line.startswith(lbl):
+                    _set_run_font(p_line.add_run(lbl), size_pt=10.0, bold=True, color_rgb=(30, 64, 175))
+                    _set_run_font(p_line.add_run(line[len(lbl) :]), size_pt=10.0, color_rgb=(15, 23, 42))
+                    matched_label = True
+                    break
+            if not matched_label:
+                _set_run_font(p_line.add_run(line), size_pt=10.0, color_rgb=(15, 23, 42))
 
         # Original Abstract
         p_abs = doc.add_paragraph()
