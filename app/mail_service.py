@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import html
 import smtplib
-from datetime import datetime
 from email.message import EmailMessage
 from email.utils import formataddr
 from typing import Any, Optional
+
+import httpx
 
 from app.models import PubMedArticle
 from app.timezone_utils import now_local
@@ -292,3 +293,145 @@ def send_email_smtp(
             client.quit()
         except Exception:
             pass
+
+
+def get_effective_delivery_channel(cfg: dict[str, Any]) -> str:
+    ch = (cfg.get("delivery_channel") or "").strip().lower()
+    if ch in {"mock", "brevo", "resend", "smtp"}:
+        return ch
+    return "smtp" if cfg.get("use_real_smtp") else "mock"
+
+
+def send_email_brevo(
+    cfg: dict[str, Any],
+    recipients: list[str],
+    subject: str,
+    html_body: str,
+    text_body: str,
+) -> None:
+    api_key = (cfg.get("brevo_api_key") or "").strip()
+    if not api_key:
+        raise ValueError("Brevo API Key 不能为空，请先填写 Brevo API Key")
+    sender_email = (cfg.get("sender_email") or cfg.get("smtp_username") or "").strip()
+    sender_name = (cfg.get("sender_name") or "PubMed 文献速递").strip()
+    if not sender_email:
+        raise ValueError("发件人邮箱不能为空，请填写已在 Brevo 验证的发件邮箱")
+
+    resp = httpx.post(
+        "https://api.brevo.com/v3/smtp/email",
+        headers={
+            "api-key": api_key,
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+        },
+        json={
+            "sender": {"name": sender_name, "email": sender_email},
+            "to": [{"email": r} for r in recipients],
+            "subject": subject,
+            "htmlContent": html_body,
+            "textContent": text_body,
+        },
+        timeout=20.0,
+    )
+    if resp.status_code not in (200, 201, 202):
+        detail = resp.text[:300]
+        try:
+            detail = resp.json().get("message") or detail
+        except Exception:
+            pass
+        raise ValueError(f"Brevo 发信失败 ({resp.status_code}): {detail}")
+
+
+def send_email_resend(
+    cfg: dict[str, Any],
+    recipients: list[str],
+    subject: str,
+    html_body: str,
+    text_body: str,
+) -> None:
+    api_key = (cfg.get("resend_api_key") or "").strip()
+    if not api_key:
+        raise ValueError("Resend API Key 不能为空，请先填写 Resend API Key")
+    sender_email = (cfg.get("sender_email") or cfg.get("smtp_username") or "onboarding@resend.dev").strip()
+    sender_name = (cfg.get("sender_name") or "PubMed 文献速递").strip()
+
+    resp = httpx.post(
+        "https://api.resend.com/emails",
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        json={
+            "from": f"{sender_name} <{sender_email}>",
+            "to": recipients,
+            "subject": subject,
+            "html": html_body,
+            "text": text_body,
+        },
+        timeout=20.0,
+    )
+    if resp.status_code not in (200, 201, 202):
+        detail = resp.text[:300]
+        try:
+            detail = resp.json().get("message") or detail
+        except Exception:
+            pass
+        raise ValueError(f"Resend 发信失败 ({resp.status_code}): {detail}")
+
+
+def deliver_email(
+    cfg: dict[str, Any],
+    recipients: list[str],
+    subject: str,
+    html_body: str,
+    text_body: str,
+) -> tuple[str, str]:
+    channel = get_effective_delivery_channel(cfg)
+    if channel == "brevo":
+        send_email_brevo(cfg, recipients, subject, html_body, text_body)
+        return "brevo", "sent"
+    if channel == "resend":
+        send_email_resend(cfg, recipients, subject, html_body, text_body)
+        return "resend", "sent"
+    if channel == "smtp":
+        send_email_smtp(cfg, recipients, subject, html_body, text_body)
+        return "smtp", "sent"
+    return "mock", "simulated"
+
+
+def test_mail_connection(cfg: dict[str, Any]) -> tuple[bool, str]:
+    channel = get_effective_delivery_channel(cfg)
+    if channel == "mock":
+        return True, "当前为模拟发信模式，无需外部邮箱验证。"
+    if channel == "brevo":
+        api_key = (cfg.get("brevo_api_key") or "").strip()
+        if not api_key:
+            return False, "请先填写 Brevo API Key。"
+        try:
+            resp = httpx.get(
+                "https://api.brevo.com/v3/account",
+                headers={"api-key": api_key, "Accept": "application/json"},
+                timeout=15.0,
+            )
+            if resp.status_code == 200:
+                email_acct = resp.json().get("email") or "已验证"
+                return True, f"Brevo API Key 验证成功（账号：{email_acct}）！"
+            return False, f"Brevo 验证失败 ({resp.status_code}): {resp.text[:200]}"
+        except Exception as exc:
+            return False, f"连接 Brevo 失败: {exc}"
+    if channel == "resend":
+        api_key = (cfg.get("resend_api_key") or "").strip()
+        if not api_key:
+            return False, "请先填写 Resend API Key。"
+        try:
+            resp = httpx.get(
+                "https://api.resend.com/domains",
+                headers={"Authorization": f"Bearer {api_key}"},
+                timeout=15.0,
+            )
+            if resp.status_code == 200:
+                return True, "Resend API Key 验证成功！"
+            return False, f"Resend 验证失败 ({resp.status_code}): {resp.text[:200]}"
+        except Exception as exc:
+            return False, f"连接 Resend 失败: {exc}"
+    return test_smtp_connection(cfg)
