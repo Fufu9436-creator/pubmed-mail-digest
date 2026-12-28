@@ -406,3 +406,48 @@ def test_health_timezone_and_idempotent_cron_tick(client):
         res2 = run_due_subscriptions(now=after_due)
         assert res2["executed"] == 0
 
+
+def test_env_settings_precedence_before_ui_save(client):
+    env_keys = ["USE_REAL_SMTP", "SMTP_HOST", "SMTP_USERNAME", "SMTP_PASSWORD"]
+    old_vals = {k: os.environ.get(k) for k in env_keys}
+    try:
+        os.environ["USE_REAL_SMTP"] = "true"
+        os.environ["SMTP_HOST"] = "smtp.163.com"
+        os.environ["SMTP_USERNAME"] = "demo@163.com"
+        os.environ["SMTP_PASSWORD"] = "auth-code-123"
+
+        r_get = client.get("/api/settings")
+        assert r_get.status_code == 200
+        d = r_get.json()
+        assert d["use_real_smtp"] is True
+        assert d["provider"] == "163"
+        assert d["smtp_username"] == "demo@163.com"
+        assert d["has_smtp_password"] is True
+
+        # Once saved via UI, UI settings take precedence over env vars
+        r_put = client.put(
+            "/api/settings",
+            json={
+                "use_real_smtp": False,
+                "provider": "qq",
+                "smtp_host": "smtp.qq.com",
+                "smtp_port": 465,
+                "smtp_ssl": True,
+                "smtp_starttls": False,
+                "smtp_username": "ui@qq.com",
+                "sender_name": "UI Sender",
+                "sender_email": "ui@qq.com",
+            },
+        )
+        assert r_put.status_code == 200
+        d2 = client.get("/api/settings").json()
+        assert d2["use_real_smtp"] is False
+        assert d2["provider"] == "qq"
+        assert d2["smtp_username"] == "ui@qq.com"
+    finally:
+        for k, v in old_vals.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
