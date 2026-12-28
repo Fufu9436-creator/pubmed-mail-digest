@@ -527,15 +527,21 @@ def test_summarizer_docx_and_attachment_download(client):
     from docx import Document
     from app.docx_service import build_summary_docx
     from app.pubmed_service import parse_pubmed_xml
-    from app.summarizer_service import summarize_articles
+    from app.summarizer_service import _polish_academic_zh, extract_structured_sections, summarize_articles
+
+    assert _polish_academic_zh("在本研究中，我们评估了模型性能，我们的结果表明 AUROC 为 0.94。") == "该研究评估了模型性能，研究结果显示 AUROC 为 0.94。"
 
     articles = parse_pubmed_xml(SAMPLE_PUBMED_XML)
+    secs = extract_structured_sections(articles[0].abstract)
+    assert [s[0] for s in secs] == ["研究背景与目的", "主要结果"]
 
     # Test free translation path (mocked)
-    with patch("app.summarizer_service._translate_to_zh_free", return_value="中文测试总结：大模型用于机械通气撤机预测效果显著。"):
+    with patch("app.summarizer_service._translate_to_zh_free", return_value="大语言模型在预测机械通气撤机中的 AUROC 为 0.94。"):
         summaries = summarize_articles(articles, {})
         assert len(summaries) == 2
         assert summaries["40000001"].method == "auto_zh"
+        assert "研究背景与目的：" in summaries["40000001"].zh_summary
+        assert "主要结果：" in summaries["40000001"].zh_summary
 
     fname, docx_bytes = build_summary_docx(
         subject="呼吸支持文献总结",
@@ -548,7 +554,8 @@ def test_summarizer_docx_and_attachment_download(client):
     doc = Document(io.BytesIO(docx_bytes))
     full_text = "\n".join(p.text for p in doc.paragraphs)
     assert "呼吸支持文献总结" in full_text
-    assert "中文测试总结" in full_text
+    assert "中文学术精要" in full_text
+    assert "AUROC 为 0.94" in full_text
     assert len(doc.tables) == 1
 
     # Test send-test generates & stores docx attachment and exposes download endpoint
