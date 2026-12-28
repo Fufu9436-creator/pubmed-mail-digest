@@ -288,6 +288,10 @@
                     <input type="checkbox" id="opt-skip-empty" checked />
                     <span>当周期内无新增匹配文献时，跳过本次发送</span>
                   </label>
+                  <label class="check-item">
+                    <input type="checkbox" id="opt-attach-docx" checked />
+                    <span>每篇文献生成中文总结，并附带 Word (.docx) 文档发送</span>
+                  </label>
                 </div>
 
                 <div class="field-group">
@@ -487,6 +491,25 @@
         <div class="field-group">
           <label>网页公开地址（用于生成邮件底部的「一键退订」链接）</label>
           <input type="text" id="set-base-url" placeholder="http://127.0.0.1:8000" />
+        </div>
+
+        <hr class="divider" />
+        <div class="preset-tip" style="margin-bottom:10px;">
+          <strong>AI 大模型中文总结配置（可选）</strong>：默认已内置免费中文翻译总结引擎，无需任何 Key 即可生成 Word 总结附件；若填写 DeepSeek / OpenAI 兼容 API Key，总结将更精炼学术化。
+        </div>
+        <div class="form-grid-2">
+          <div class="field-group">
+            <label>LLM API Base URL</label>
+            <input type="text" id="set-llm-base-url" placeholder="https://api.deepseek.com/v1" />
+          </div>
+          <div class="field-group">
+            <label>模型名称（Model）</label>
+            <input type="text" id="set-llm-model" placeholder="deepseek-chat" />
+          </div>
+        </div>
+        <div class="field-group">
+          <label>LLM API Key <span id="llm-key-status" class="pwd-badge"></span></label>
+          <input type="password" id="set-llm-key" placeholder="留空表示保持不变或使用免费自动中文总结" />
         </div>
       </div>
       <div class="modal-footer">
