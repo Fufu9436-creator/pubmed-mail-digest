@@ -451,3 +451,72 @@ def test_env_settings_precedence_before_ui_save(client):
             else:
                 os.environ[k] = v
 
+
+def test_brevo_and_resend_https_delivery(client):
+    from unittest.mock import MagicMock
+
+    old_brevo = os.environ.get("BREVO_API_KEY")
+    old_sender = os.environ.get("SENDER_EMAIL")
+    try:
+        os.environ["BREVO_API_KEY"] = "xkeysib-test-123"
+        os.environ["SENDER_EMAIL"] = "pubmedmaildigest@163.com"
+
+        s = client.get("/api/settings").json()
+        assert s["delivery_channel"] == "brevo"
+        assert s["has_brevo_api_key"] is True
+
+        mock_get_resp = MagicMock(status_code=200)
+        mock_get_resp.json.return_value = {"email": "pubmedmaildigest@163.com"}
+        with patch("app.mail_service.httpx.get", return_value=mock_get_resp):
+            r_test = client.post(
+                "/api/settings/test-smtp",
+                json={"delivery_channel": "brevo", "sender_email": "pubmedmaildigest@163.com"},
+            )
+            assert r_test.status_code == 200
+            assert r_test.json()["ok"] is True
+
+        mock_post_resp = MagicMock(status_code=201)
+        with (
+            patch("app.main.search_and_fetch_pubmed", side_effect=_mock_search_and_fetch),
+            patch("app.mail_service.httpx.post", return_value=mock_post_resp) as m_post,
+        ):
+            r_send = client.post(
+                "/api/pubmed/send-test",
+                json={"keywords": ["respiratory"], "recipients": ["1441958443@qq.com"]},
+            )
+            assert r_send.status_code == 200
+            log = r_send.json()
+            assert log["delivery_mode"] == "brevo"
+            assert log["status"] == "sent"
+            assert m_post.call_args.args[0] == "https://api.brevo.com/v3/smtp/email"
+
+        # Switch to Resend via UI
+        client.put(
+            "/api/settings",
+            json={
+                "delivery_channel": "resend",
+                "resend_api_key": "re_test_123",
+                "sender_email": "onboarding@resend.dev",
+            },
+        )
+        with (
+            patch("app.main.search_and_fetch_pubmed", side_effect=_mock_search_and_fetch),
+            patch("app.mail_service.httpx.post", return_value=mock_post_resp) as m_post2,
+        ):
+            r_send2 = client.post(
+                "/api/pubmed/send-test",
+                json={"keywords": ["ARDS"], "recipients": ["1441958443@qq.com"]},
+            )
+            assert r_send2.status_code == 200
+            assert r_send2.json()["delivery_mode"] == "resend"
+            assert m_post2.call_args.args[0] == "https://api.resend.com/emails"
+    finally:
+        if old_brevo is None:
+            os.environ.pop("BREVO_API_KEY", None)
+        else:
+            os.environ["BREVO_API_KEY"] = old_brevo
+        if old_sender is None:
+            os.environ.pop("SENDER_EMAIL", None)
+        else:
+            os.environ["SENDER_EMAIL"] = old_sender
+
