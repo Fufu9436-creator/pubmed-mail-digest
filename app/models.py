@@ -60,11 +60,15 @@ class PubMedArticle(BaseModel):
     title: str
     authors: list[str] = Field(default_factory=list)
     journal: str = ""
+    issn: Optional[str] = None
+    impact_factor: Optional[float] = None
+    relevance_score: Optional[int] = None
     pub_date: str = ""
     doi: Optional[str] = None
     doi_url: Optional[str] = None
     pubmed_url: str
     abstract: str
+    mesh_terms: list[str] = Field(default_factory=list)
 
 
 class PubMedSearchRequest(BaseModel):
@@ -74,7 +78,8 @@ class PubMedSearchRequest(BaseModel):
     raw_query: Optional[str] = None
     days_back: Optional[int] = Field(default=30, ge=0, le=3650)
     max_results: int = Field(default=10, ge=1, le=50)
-    sort_by: Literal["pub_date", "relevance"] = "pub_date"
+    sort_by: Literal["smart", "relevance", "impact_factor", "pub_date"] = "smart"
+    min_impact_factor: Optional[float] = Field(default=None, ge=0.0, le=200.0)
 
     @field_validator("keywords", mode="before")
     @classmethod
@@ -103,7 +108,8 @@ class SubscriptionCreateRequest(BaseModel):
     raw_query: Optional[str] = None
     days_back: Optional[int] = Field(default=7, ge=0, le=3650)
     max_results: int = Field(default=10, ge=1, le=50)
-    sort_by: Literal["pub_date", "relevance"] = "pub_date"
+    sort_by: Literal["smart", "relevance", "impact_factor", "pub_date"] = "smart"
+    min_impact_factor: Optional[float] = Field(default=None, ge=0.0, le=200.0)
     recipients: list[str]
     subject: Optional[str] = None
     custom_note: str = ""
@@ -178,7 +184,8 @@ class SendTestDigestRequest(BaseModel):
     raw_query: Optional[str] = None
     days_back: Optional[int] = Field(default=30, ge=0, le=3650)
     max_results: int = Field(default=10, ge=1, le=50)
-    sort_by: Literal["pub_date", "relevance"] = "pub_date"
+    sort_by: Literal["smart", "relevance", "impact_factor", "pub_date"] = "smart"
+    min_impact_factor: Optional[float] = Field(default=None, ge=0.0, le=200.0)
     recipients: list[str]
     subject: Optional[str] = None
     custom_note: str = ""
@@ -263,6 +270,7 @@ class SubscriptionResponse(BaseModel):
     days_back: Optional[int]
     max_results: int
     sort_by: str
+    min_impact_factor: Optional[float] = None
     recipients: list[str]
     subject: str
     custom_note: str
