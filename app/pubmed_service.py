@@ -9,7 +9,7 @@ from typing import Optional
 
 import httpx
 
-from app.journal_metrics import fetch_impact_factors_by_issns
+from app.journal_metrics import fetch_impact_factors_by_issns, lookup_curated_if
 from app.models import PubMedArticle, PubMedSearchRequest, PubMedSearchResponse
 
 ESEARCH_URL = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
@@ -450,10 +450,13 @@ def search_and_fetch_pubmed(
 
     query_phrases = _extract_query_phrases(en_keywords, en_raw)
     for idx, art in enumerate(ordered):
-        for issn_cand in pmid_issns.get(art.pmid, []):
+        art_issns = pmid_issns.get(art.pmid, [])
+        for issn_cand in art_issns:
             if if_map.get(issn_cand) is not None:
                 art.impact_factor = if_map[issn_cand]
                 break
+        if art.impact_factor is None:
+            art.impact_factor = lookup_curated_if(art_issns, art.journal)
         art.relevance_score = compute_relevance_score(art, query_phrases, pubmed_rank_idx=idx)
 
     if req.min_impact_factor is not None and req.min_impact_factor > 0:
