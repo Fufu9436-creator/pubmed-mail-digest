@@ -143,6 +143,7 @@
       $("keyword-input").value = "";
     }
     if (state.queryMode === "raw") {
+      const minIfRaw = $("raw-opt-min-if").value;
       return {
         keywords: [],
         operator: "AND",
@@ -151,8 +152,10 @@
         days_back: Number($("raw-opt-days").value),
         max_results: Number($("raw-opt-max").value),
         sort_by: $("raw-opt-sort").value,
+        min_impact_factor: minIfRaw ? Number(minIfRaw) : null,
       };
     }
+    const minIfVal = $("opt-min-if").value;
     return {
       keywords: [...state.keywords],
       operator: $("opt-operator").value,
@@ -161,6 +164,7 @@
       days_back: Number($("opt-days").value),
       max_results: Number($("opt-max").value),
       sort_by: $("opt-sort").value,
+      min_impact_factor: minIfVal ? Number(minIfVal) : null,
     };
   }
 
@@ -237,6 +241,12 @@
           ? `<a class="badge-doi" href="${escapeHtml(art.doi_url)}" target="_blank" rel="noopener">DOI: ${escapeHtml(art.doi)}</a>
              <button type="button" class="badge-copy" data-copy="${escapeHtml(art.doi)}">复制 DOI</button>`
           : `<span class="badge-copy">暂无 DOI</span>`;
+        const ifHtml = art.impact_factor !== null && art.impact_factor !== undefined
+          ? `<span class="badge-if">IF ≈ ${Number(art.impact_factor).toFixed(2)}</span>`
+          : "";
+        const relHtml = art.relevance_score !== null && art.relevance_score !== undefined
+          ? `<span class="badge-rel">相关度 ${art.relevance_score}%</span>`
+          : "";
         const isLong = art.abstract.length > 360;
         return `
           <article class="article-card">
@@ -247,6 +257,8 @@
             <div class="article-badges">
               ${doiHtml}
               <a class="badge-pmid" href="${escapeHtml(art.pubmed_url)}" target="_blank" rel="noopener">PMID: ${escapeHtml(art.pmid)}</a>
+              ${ifHtml}
+              ${relHtml}
             </div>
             <div class="article-abstract ${isLong ? "collapsed" : ""}" id="abs-${idx}">${escapeHtml(art.abstract)}</div>
             ${isLong ? `<button type="button" class="toggle-abs-btn" data-abs="abs-${idx}">展开完整摘要</button>` : ""}
