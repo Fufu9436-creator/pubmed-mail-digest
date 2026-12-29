@@ -167,6 +167,7 @@ DDL_STATEMENTS = [
         days_back INTEGER,
         max_results INTEGER NOT NULL,
         sort_by TEXT NOT NULL,
+        min_impact_factor REAL,
         recipients_json TEXT NOT NULL,
         subject TEXT NOT NULL,
         custom_note TEXT NOT NULL,
@@ -230,6 +231,7 @@ def init_db() -> None:
         if pg:
             db.execute("ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS last_slot_key TEXT")
             db.execute("ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS attach_docx INTEGER NOT NULL DEFAULT 1")
+            db.execute("ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS min_impact_factor REAL")
             db.execute("ALTER TABLE send_logs ADD COLUMN IF NOT EXISTS attachment_filename TEXT")
             db.execute("ALTER TABLE send_logs ADD COLUMN IF NOT EXISTS attachment_b64 TEXT")
         else:
@@ -238,6 +240,8 @@ def init_db() -> None:
                 db.execute("ALTER TABLE subscriptions ADD COLUMN last_slot_key TEXT")
             if "attach_docx" not in sub_cols:
                 db.execute("ALTER TABLE subscriptions ADD COLUMN attach_docx INTEGER NOT NULL DEFAULT 1")
+            if "min_impact_factor" not in sub_cols:
+                db.execute("ALTER TABLE subscriptions ADD COLUMN min_impact_factor REAL")
             log_cols = [r["name"] for r in db.execute("PRAGMA table_info(send_logs)").fetchall()]
             if "attachment_filename" not in log_cols:
                 db.execute("ALTER TABLE send_logs ADD COLUMN attachment_filename TEXT")
@@ -303,6 +307,7 @@ def _row_to_subscription(r: Any, pmid_count: int = 0) -> dict[str, Any]:
         "days_back": r["days_back"],
         "max_results": r["max_results"],
         "sort_by": r["sort_by"],
+        "min_impact_factor": r["min_impact_factor"],
         "recipients": json.loads(r["recipients_json"]),
         "subject": r["subject"],
         "custom_note": r["custom_note"],
@@ -331,11 +336,11 @@ def insert_subscription(sub: dict[str, Any]) -> dict[str, Any]:
             """
             INSERT INTO subscriptions (
                 id, unsubscribe_token, name, keywords_json, operator, field, raw_query,
-                effective_query, days_back, max_results, sort_by, recipients_json,
+                effective_query, days_back, max_results, sort_by, min_impact_factor, recipients_json,
                 subject, custom_note, dedupe_sent, skip_if_empty, attach_docx, schedule_type,
                 run_at, time_of_day, days_of_week_json, day_of_month, status,
                 last_slot_key, last_run_at, last_status, last_error, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 sub["id"],
@@ -349,6 +354,7 @@ def insert_subscription(sub: dict[str, Any]) -> dict[str, Any]:
                 sub.get("days_back"),
                 sub["max_results"],
                 sub["sort_by"],
+                sub.get("min_impact_factor"),
                 json.dumps(sub["recipients"], ensure_ascii=False),
                 sub["subject"],
                 sub["custom_note"],
