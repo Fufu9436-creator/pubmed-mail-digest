@@ -406,6 +406,11 @@ def test_health_timezone_and_idempotent_cron_tick(client):
         res2 = run_due_subscriptions(now=after_due)
         assert res2["executed"] == 0
 
+        # Calling with explicit matching last_slot_key via execute_subscription also skips
+        from app.scheduler_service import execute_subscription
+        sub_id = r_sub.json()["id"]
+        assert execute_subscription(sub_id, triggered_by="schedule", slot_key=res1["results"][0]["slot"]) is None
+
 
 def test_env_settings_precedence_before_ui_save(client):
     env_keys = ["USE_REAL_SMTP", "SMTP_HOST", "SMTP_USERNAME", "SMTP_PASSWORD"]
