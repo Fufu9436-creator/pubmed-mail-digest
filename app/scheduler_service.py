@@ -170,6 +170,7 @@ def execute_subscription(
             days_back=sub.get("days_back"),
             max_results=sub["max_results"],
             sort_by=sub["sort_by"],
+            min_impact_factor=sub.get("min_impact_factor"),
         )
         res = search_and_fetch_pubmed(
             search_req,
