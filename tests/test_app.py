@@ -77,7 +77,7 @@ def _mock_search_and_fetch(req, ncbi_api_key="", ncbi_email="", exclude_pmids=No
     from app.pubmed_service import build_pubmed_query, parse_pubmed_xml
     from app.models import PubMedSearchResponse
 
-    all_articles = parse_pubmed_xml(SAMPLE_PUBMED_XML)
+    all_articles, _ = parse_pubmed_xml(SAMPLE_PUBMED_XML)
     if exclude_pmids:
         filtered = [a for a in all_articles if a.pmid not in exclude_pmids]
     else:
@@ -100,7 +100,7 @@ def test_parse_pubmed_xml_and_query_builder():
     q2 = build_pubmed_query([], raw_query="CRISPR[tiab] AND Clinical Trial[pt]")
     assert q2 == "CRISPR[tiab] AND Clinical Trial[pt]"
 
-    articles = parse_pubmed_xml(SAMPLE_PUBMED_XML)
+    articles, _ = parse_pubmed_xml(SAMPLE_PUBMED_XML)
     assert len(articles) == 2
     assert articles[0].pmid == "40000001"
     assert articles[0].doi == "10.1000/jrc.2026.001"
@@ -536,7 +536,7 @@ def test_summarizer_docx_and_attachment_download(client):
 
     assert _polish_academic_zh("在本研究中，我们评估了模型性能，我们的结果表明 AUROC 为 0.94。") == "该研究评估了模型性能，研究结果显示 AUROC 为 0.94。"
 
-    articles = parse_pubmed_xml(SAMPLE_PUBMED_XML)
+    articles, _ = parse_pubmed_xml(SAMPLE_PUBMED_XML)
     secs = extract_structured_sections(articles[0].abstract)
     assert [s[0] for s in secs] == ["研究背景与目的", "主要结果"]
 
@@ -607,4 +607,58 @@ def test_summarizer_docx_and_attachment_download(client):
         atts = list(sent_msgs[0].iter_attachments())
         assert len(atts) == 1
         assert atts[0].get_filename() == fname
+
+
+def test_chinese_keyword_translation_and_if_relevance_ranking():
+    from app.docx_service import build_summary_docx
+    from app.mail_service import build_pubmed_digest_email
+    from app.models import PubMedArticle
+    from app.pubmed_service import build_pubmed_query, compute_relevance_score
+    from app.summarizer_service import ArticleSummary
+
+    q_zh = build_pubmed_query(["呼吸", "机械通气"], operator="AND", field="tiab")
+    assert q_zh == 'respiratory[tiab] AND "mechanical ventilation"[tiab]'
+
+    q_legacy = build_pubmed_query([], raw_query="呼吸[tiab]")
+    assert q_legacy == "respiratory[tiab]"
+
+    relevant_art = PubMedArticle(
+        pmid="1001",
+        title="Mechanical ventilation weaning in acute respiratory distress syndrome",
+        authors=["Smith J"],
+        journal="Intensive Care Medicine",
+        issn="0342-4642",
+        impact_factor=7.11,
+        pub_date="2026 Dec",
+        pubmed_url="https://pubmed.ncbi.nlm.nih.gov/1001/",
+        abstract="Mechanical ventilation and respiratory support outcomes in ICU patients.",
+        mesh_terms=["Respiration, Artificial", "Respiratory Distress Syndrome"],
+    )
+    weak_art = PubMedArticle(
+        pmid="1002",
+        title="Unrelated dental implant study",
+        authors=["Doe J"],
+        journal="Dental J",
+        issn="9999-9999",
+        impact_factor=1.20,
+        pub_date="2026 Dec",
+        pubmed_url="https://pubmed.ncbi.nlm.nih.gov/1002/",
+        abstract="Brief mention of respiratory status during anesthesia.",
+        mesh_terms=["Dental Implants"],
+    )
+
+    s_rel = compute_relevance_score(relevant_art, ["respiratory", "mechanical ventilation"], 0)
+    s_weak = compute_relevance_score(weak_art, ["respiratory", "mechanical ventilation"], 5)
+    assert s_rel > s_weak + 30
+
+    relevant_art.relevance_score = s_rel
+    summaries = {
+        "1001": ArticleSummary(pmid="1001", zh_title="机械通气撤机研究", zh_summary="研究结果：有效。", method="auto_zh")
+    }
+    html_body, _ = build_pubmed_digest_email("Test", q_zh, [relevant_art], summaries=summaries)
+    assert "IF ≈ 7.11" in html_body
+    assert f"相关度 {s_rel}%" in html_body
+
+    _, docx_bytes = build_summary_docx("Test", q_zh, [relevant_art], summaries)
+    assert len(docx_bytes) > 5000
 
