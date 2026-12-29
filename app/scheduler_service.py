@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import base64
 import calendar
+import os
+import threading
+import time
 import uuid
 from datetime import datetime
 from typing import Any, Optional
@@ -337,6 +340,16 @@ def start_scheduler() -> None:
                 )
                 continue
         schedule_subscription(sub)
+
+    if os.environ.get("DISABLE_STARTUP_CATCHUP") != "1":
+        def _startup_catchup() -> None:
+            time.sleep(2.0)
+            try:
+                run_due_subscriptions()
+            except Exception:
+                pass
+
+        threading.Thread(target=_startup_catchup, daemon=True, name="startup-catchup").start()
 
 
 def shutdown_scheduler() -> None:
