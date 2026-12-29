@@ -180,6 +180,22 @@ def build_pubmed_digest_email(
                 f'text-decoration:none;margin-left:6px;">PMID: {pmid_esc}</a>'
             )
 
+            if_badge = ""
+            if art.impact_factor is not None:
+                if_badge = (
+                    '<span style="display:inline-block;padding:3px 9px;background:#fffbeb;color:#b45309;'
+                    'border:1px solid #fde68a;border-radius:6px;font-size:12px;font-weight:600;margin-left:6px;">'
+                    f'IF ≈ {art.impact_factor:.2f}</span>'
+                )
+
+            rel_badge = ""
+            if art.relevance_score is not None:
+                rel_badge = (
+                    '<span style="display:inline-block;padding:3px 9px;background:#ecfdf5;color:#047857;'
+                    'border:1px solid #a7f3d0;border-radius:6px;font-size:12px;font-weight:600;margin-left:6px;">'
+                    f'相关度 {art.relevance_score}%</span>'
+                )
+
             abs_paragraphs = []
             for para in art.abstract.split("\n\n"):
                 p_esc = html.escape(para.strip())
@@ -229,6 +245,8 @@ def build_pubmed_digest_email(
                   <div style="margin-bottom:12px;">
                     {doi_badge}
                     {pmid_badge}
+                    {if_badge}
+                    {rel_badge}
                   </div>
                   {zh_summary_html}
                   <div style="font-size:13.5px;line-height:1.7;color:#334155;background:#f8fafc;padding:12px 14px;border-radius:8px;border-left:3px solid #cbd5e1;">
