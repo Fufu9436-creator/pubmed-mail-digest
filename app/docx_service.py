@@ -146,11 +146,13 @@ def build_summary_docx(
         for idx, art in enumerate(articles, start=1):
             sm = summaries.get(art.pmid)
             zh_title = sm.zh_title if sm else art.title
+            if_str = f" | IF ≈ {art.impact_factor:.2f}" if art.impact_factor is not None else ""
+            rel_str = f" | 相关度 {art.relevance_score}%" if art.relevance_score is not None else ""
             row_cells = table.add_row().cells
             vals = [
                 str(idx),
                 zh_title,
-                f"{art.journal}\n{art.pub_date}",
+                f"{art.journal}{if_str}\n{art.pub_date}{rel_str}",
                 art.doi or "暂无 DOI",
             ]
             for i, val in enumerate(vals):
@@ -187,8 +189,10 @@ def build_summary_docx(
             authors_str = "未知作者"
         p_meta = doc.add_paragraph()
         p_meta.paragraph_format.space_after = Pt(5)
+        if_part = f"  |  影响因子：IF ≈ {art.impact_factor:.2f}" if art.impact_factor is not None else ""
+        rel_part = f"  |  关键词相关度：{art.relevance_score}%" if art.relevance_score is not None else ""
         _set_run_font(
-            p_meta.add_run(f"作者：{authors_str}  |  期刊：{art.journal}  |  日期：{art.pub_date}\n"),
+            p_meta.add_run(f"作者：{authors_str}  |  期刊：{art.journal}{if_part}  |  日期：{art.pub_date}{rel_part}\n"),
             size_pt=9.0,
             color_rgb=(71, 85, 105),
         )
