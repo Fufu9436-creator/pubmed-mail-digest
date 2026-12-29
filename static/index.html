@@ -73,7 +73,7 @@
                     placeholder="输入英文关键词按回车添加，例如：respiratory therapy、large language model..."
                   />
                 </div>
-                <div class="field-hint" style="margin-top:6px;">提示：PubMed 文献以英文为主，建议使用英文关键词（如 respiratory、ARDS、mechanical ventilation）。</div>
+                <div class="field-hint" style="margin-top:6px;">支持输入中文或英文关键词（中文将自动转为规范英文医学词检索 PubMed），默认按相关性 + 期刊影响因子综合排序。</div>
                 <div class="quick-examples">
                   <span class="hint-label">热门示例：</span>
                   <button type="button" class="example-chip" data-kws="large language model,clinical">LLM + Clinical</button>
@@ -120,8 +120,20 @@
                   <div class="field-group">
                     <label>排序方式</label>
                     <select id="opt-sort">
-                      <option value="pub_date">最新发表优先</option>
+                      <option value="smart" selected>综合质量（相关性+IF）</option>
                       <option value="relevance">相关性优先</option>
+                      <option value="impact_factor">影响因子优先</option>
+                      <option value="pub_date">最新发表优先</option>
+                    </select>
+                  </div>
+                  <div class="field-group">
+                    <label>最低影响因子</label>
+                    <select id="opt-min-if">
+                      <option value="" selected>不限 IF</option>
+                      <option value="2">IF ≥ 2</option>
+                      <option value="3">IF ≥ 3</option>
+                      <option value="5">IF ≥ 5</option>
+                      <option value="10">IF ≥ 10</option>
                     </select>
                   </div>
                 </div>
@@ -133,7 +145,7 @@
                   <label>PubMed 高级检索式（支持 MeSH、布尔运算、标签如 [tiab] / [pt]）</label>
                   <textarea id="raw-query-input" rows="3" placeholder='例如: ("large language model"[tiab] OR "ChatGPT"[tiab]) AND "Clinical Trial"[pt]'></textarea>
                 </div>
-                <div class="query-options-grid three-col">
+                <div class="query-options-grid four-col">
                   <div class="field-group">
                     <label>时间范围</label>
                     <select id="raw-opt-days">
@@ -156,8 +168,20 @@
                   <div class="field-group">
                     <label>排序方式</label>
                     <select id="raw-opt-sort">
-                      <option value="pub_date">最新发表优先</option>
+                      <option value="smart" selected>综合质量（相关性+IF）</option>
                       <option value="relevance">相关性优先</option>
+                      <option value="impact_factor">影响因子优先</option>
+                      <option value="pub_date">最新发表优先</option>
+                    </select>
+                  </div>
+                  <div class="field-group">
+                    <label>最低影响因子</label>
+                    <select id="raw-opt-min-if">
+                      <option value="" selected>不限 IF</option>
+                      <option value="2">IF ≥ 2</option>
+                      <option value="3">IF ≥ 3</option>
+                      <option value="5">IF ≥ 5</option>
+                      <option value="10">IF ≥ 10</option>
                     </select>
                   </div>
                 </div>
