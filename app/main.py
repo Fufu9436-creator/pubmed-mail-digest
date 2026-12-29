@@ -195,6 +195,7 @@ def _to_sub_response(sub: dict[str, Any]) -> SubscriptionResponse:
         days_back=sub.get("days_back"),
         max_results=sub["max_results"],
         sort_by=sub["sort_by"],
+        min_impact_factor=sub.get("min_impact_factor"),
         recipients=sub["recipients"],
         subject=sub["subject"],
         custom_note=sub["custom_note"],
@@ -351,6 +352,7 @@ def api_send_test_digest(req: SendTestDigestRequest):
         days_back=req.days_back,
         max_results=req.max_results,
         sort_by=req.sort_by,
+        min_impact_factor=req.min_impact_factor,
     )
     try:
         res = search_and_fetch_pubmed(
@@ -466,6 +468,7 @@ def api_create_subscription(req: SubscriptionCreateRequest):
         "days_back": req.days_back,
         "max_results": req.max_results,
         "sort_by": req.sort_by,
+        "min_impact_factor": req.min_impact_factor,
         "recipients": req.recipients,
         "subject": subject,
         "custom_note": req.custom_note.strip(),
