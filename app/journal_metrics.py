@@ -50,9 +50,18 @@ def fetch_impact_factors_by_issns(issns: list[str], email: str = "") -> dict[str
             params["mailto"] = email.strip()
 
         fetched_map: dict[str, Optional[float]] = {}
+        ok_response = False
+        contact_email = email.strip() or "pubmedmaildigest@163.com"
+        params["mailto"] = contact_email
         try:
-            resp = httpx.get("https://api.openalex.org/sources", params=params, timeout=8.0)
+            resp = httpx.get(
+                "https://api.openalex.org/sources",
+                params=params,
+                headers={"User-Agent": f"PubMedPulse/1.0 (mailto:{contact_email})"},
+                timeout=10.0,
+            )
             if resp.status_code == 200:
+                ok_response = True
                 for src in resp.json().get("results", []):
                     stats = src.get("summary_stats") or {}
                     val = stats.get("2yr_mean_citedness")
@@ -73,15 +82,18 @@ def fetch_impact_factors_by_issns(issns: list[str], email: str = "") -> dict[str
                         if norm_ci:
                             fetched_map[norm_ci] = if_val
         except Exception:
-            # Never break PubMed retrieval if OpenAlex is unreachable
             for issn in chunk:
                 result[issn] = None
             continue
 
-        with _CACHE_LOCK:
+        if ok_response:
+            with _CACHE_LOCK:
+                for issn in chunk:
+                    val = fetched_map.get(issn)
+                    _ISSN_CACHE[issn] = val
+                    result[issn] = val
+        else:
             for issn in chunk:
-                val = fetched_map.get(issn)
-                _ISSN_CACHE[issn] = val
-                result[issn] = val
+                result[issn] = None
 
     return result
